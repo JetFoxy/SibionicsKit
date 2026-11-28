@@ -35,6 +35,13 @@ public struct SibionicsState: Codable, Equatable {
     public var autoResetDays: Int
     public var postponedUntil: Date?
     public var lastReminderAt: Date?
+    /// When a SIBIONICS2 maintenance reset was last written, and what happened
+    /// to it. The settings screen reads both; neither carries the serial.
+    public var lastResetAt: Date?
+    /// `sent` once the reset packet reached the transport. Kept as a string so
+    /// a future acknowledgement state can be added without changing the
+    /// encoding of existing values.
+    public var lastResetResult: String?
     public var pipeline: Data?
 
     /// - Parameters:
@@ -61,6 +68,8 @@ public struct SibionicsState: Codable, Equatable {
         autoResetDays: Int? = nil,
         postponedUntil: Date? = nil,
         lastReminderAt: Date? = nil,
+        lastResetAt: Date? = nil,
+        lastResetResult: String? = nil,
         pipeline: SibionicsPipelineSnapshot? = nil
     ) {
         let resolvedVariant = variant ?? identity.variant
@@ -87,6 +96,8 @@ public struct SibionicsState: Codable, Equatable {
         )
         self.postponedUntil = postponedUntil
         self.lastReminderAt = lastReminderAt
+        self.lastResetAt = lastResetAt
+        self.lastResetResult = lastResetResult
         self.pipeline = pipeline?.data
     }
 

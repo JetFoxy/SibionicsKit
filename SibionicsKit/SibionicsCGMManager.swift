@@ -44,8 +44,23 @@ public struct SibionicsLifecycleProgress: DeviceLifecycleProgress, Equatable {
 ///
 /// Publication rules (R52/R53): a value reaches LoopKit only when the pipeline
 /// produced a finite value inside 39...500 mg/dL, the sensor is past its
-/// warm-up, and the session is not restoring history. No trend is invented;
-/// `trend` and `trendRate` are always nil.
+/// warm-up, the session is not restoring history, and no history replay is in
+/// flight. No trend is invented; `trend` and `trendRate` are always nil.
+///
+/// **History replay.** A restart, a journal gap or an upgrade rebuilds the
+/// vendor pipeline from the first minute: the journal is replayed in ascending
+/// contiguous order through a fresh pipeline, and nothing from that replay is
+/// published (R58). The replay ends only when the journal is contiguous from
+/// its first minute, every sample has been fed, and a page continues the series
+/// at the live frontier. Readings at or below the pipeline frontier are dropped
+/// before the pipeline sees them, so a re-delivered page - including the same
+/// minutes under a refined sync epoch - is never published twice.
+///
+/// **Reset.** The SIBIONICS2 maintenance reset is written once per
+/// ``SibionicsResetPolicy`` decision, only when the comfort gate allows it,
+/// followed by a post-reset notification guard and a six-hour automatic backoff.
+/// The sent date and result are persisted for the settings screen; the log
+/// carries the hashed identifier, never the serial.
 ///
 /// **Two start anchors.** Warm-up may use an approximate start — a persisted
 /// unverified start, a reading-derived start, or the clock-filled start of a
@@ -81,7 +96,7 @@ public final class SibionicsCGMManager: CGMManager {
 
     private let lock = NSRecursiveLock()
     private var state: SibionicsState
-    private let pipeline: SibionicsStockPipeline
+    private var pipeline: SibionicsStockPipeline
     private let journal: SibionicsSampleJournal
     let session: SibionicsConnectionSession
     private let transport: SibionicsTransporting
@@ -104,6 +119,50 @@ public final class SibionicsCGMManager: CGMManager {
     private var recentReadings: [(mgdl: Float, at: Date)] = []
     private var lastCommunicationDate: Date?
     private var deadlineWorkItem: DispatchWorkItem?
+    private var maintenanceWorkItem: DispatchWorkItem?
+
+    /// Active history transfer, if any. Non-nil is the publish gate: nothing
+    /// from a replayed page may reach the delegate while this is set.
+    private var historyReplay: SibionicsHistoryReplay?
+    /// The highest index already fed to the live pipeline. A page that repeats
+    /// an index at or below it is a duplicate, not a reading.
+    private var pipelineFrontier: Int?
+    /// Indices already delivered to LoopKit/HealthKit for the current sensor
+    /// session. Cleared on a restart, kept when a clock-filled sync epoch is
+    /// refined by sensor evidence.
+    private var publishedIndices: Set<Int> = []
+    /// When the active replay must be finished or abandoned.
+    private var replayDeadline: Date?
+    /// The last index asked for during a replay, so a repeated page does not
+    /// produce an identical request storm.
+    private var lastRequestedHistoryIndex: Int?
+    /// The error the last replay ended with, for the settings screen.
+    public private(set) var lastReplayError: String?
+
+    /// A reset was sent for the current policy decision. Prevents the same
+    /// still-true decision from writing the packet again on every tick.
+    private var resetInFlight = false
+    private var resetNotBefore: Date?
+    /// Echoes of a pre-reset page must not reach the pipeline: the sensor is
+    /// rebooting and those samples describe the old session.
+    private var discardUntilDisconnect = false
+    private var postResetGuardDeadline: Date?
+
+    /// How long after a reset the sensor's pre-reset notifications are ignored.
+    static let postResetDiscardTimeout: TimeInterval = 15
+
+    /// How long a sent reset suppresses another automatic attempt. A reset that
+    /// took moves the session start and is not due again for weeks; one the
+    /// sensor ignored must not be re-sent every maintenance check.
+    static let autoResetBackoff: TimeInterval = 6 * 60 * 60
+
+    /// How often the automatic reset gate is re-evaluated while the manager is
+    /// running. Matches the vendor driver's comfort re-check.
+    static let resetComfortRecheck: TimeInterval = 15 * 60
+
+    /// The value recorded in ``SibionicsState/lastResetResult`` when the reset
+    /// packet reached the transport.
+    public static let resetResultSent = "sent"
 
     // MARK: - Construction
 
@@ -183,6 +242,21 @@ public final class SibionicsCGMManager: CGMManager {
         )
         self.transport = transport
 
+        let journalSamples = self.journal.samples
+        if let last = journalSamples.last?.index {
+            self.pipelineFrontier = last
+        } else if let next = restoredState.lastIndex, next > 0 {
+            self.pipelineFrontier = next - 1
+        }
+
+        // A reset sent shortly before this launch is still inside its backoff;
+        // relaunching the app must not write it again.
+        if let sent = restoredState.lastResetAt,
+           now().timeIntervalSince(sent) < Self.autoResetBackoff {
+            resetInFlight = true
+            resetNotBefore = sent.addingTimeInterval(Self.autoResetBackoff)
+        }
+
         session.setLastIndex(restoredState.lastIndex ?? 0)
         transport.onEvent = { [weak self] event in
             self?.receive(event)
@@ -192,10 +266,23 @@ public final class SibionicsCGMManager: CGMManager {
             "manager started for \(SibionicsLogger.identifier(restoredState.identity.serial)), "
                 + "variant \(restoredState.variant.rawValue)"
         )
-        transport.connect(after: 0)
+
         lock.lock()
+        // A journal with a hole, or a cursor ahead of the journal, means the
+        // saved pipeline state no longer matches the stored series. Rebuild it
+        // from the first minute before any live value may be published.
+        let journalHasGap = !journalSamples.isEmpty && !self.journal.hasContiguousBeginning()
+        let journalBehindCursor = (restoredState.lastIndex ?? 0) - 1 > (journalSamples.last?.index ?? 0)
+        if journalHasGap || (journalBehindCursor && !journalSamples.isEmpty) {
+            beginHistoryReplay(clearJournal: false, reason: "launch gap")
+            persistReplayProgress()
+            requestNextReplayPage()
+        }
         scheduleDeadline()
         lock.unlock()
+
+        transport.connect(after: 0)
+        scheduleMaintenanceCheck()
     }
 
     /// Restore a manager from LoopKit's `rawState`. A state that cannot be
@@ -229,6 +316,7 @@ public final class SibionicsCGMManager: CGMManager {
 
     deinit {
         deadlineWorkItem?.cancel()
+        maintenanceWorkItem?.cancel()
         transport.stop()
     }
 
@@ -399,6 +487,8 @@ public final class SibionicsCGMManager: CGMManager {
     public func delete() async {
         deadlineWorkItem?.cancel()
         deadlineWorkItem = nil
+        maintenanceWorkItem?.cancel()
+        maintenanceWorkItem = nil
         transport.stop()
         await cgmManagerDelegate?.cgmManagerWantsDeletion(self)
     }
@@ -437,6 +527,19 @@ public final class SibionicsCGMManager: CGMManager {
             lastCommunicationDate = now()
         }
 
+        // A sent reset reboots the sensor. Until the link drops (or the guard's
+        // short timeout expires) the notifications still in flight describe the
+        // pre-reset session and must not reach the pipeline.
+        if discardUntilDisconnect {
+            if case .disconnected = event {
+                discardUntilDisconnect = false
+                postResetGuardDeadline = nil
+            } else if case .notification = event {
+                lock.unlock()
+                return
+            }
+        }
+
         let wasRestoring = session.status == .restoringHistory
         let actions = session.handle(event)
         var statusChanged = apply(actions)
@@ -461,12 +564,30 @@ public final class SibionicsCGMManager: CGMManager {
 
     private func deadlineFired() {
         lock.lock()
-        let statusChanged = apply(session.tick())
+        let wasReplaying = historyReplay != nil
+        var statusChanged = apply(session.tick())
+
+        if wasReplaying, let deadline = replayDeadline, now() >= deadline {
+            lastReplayError = "History restore timed out"
+            statusChanged = clearActiveReplay() || statusChanged
+            SibionicsLogger.error(
+                "history replay timed out for \(SibionicsLogger.identifier(state.identity.serial))"
+            )
+        }
+
+        updateResetGuard(now: now())
+        updatePostResetGuard(now: now())
         persistRuntimeState()
         maybeReconnect()
         scheduleDeadline()
+        let mayReset = historyReplay == nil
+            && !Self.isTerminal(session.status)
+            && session.status == .streaming
         lock.unlock()
 
+        if mayReset {
+            maybeExecuteAutomaticReset()
+        }
         if statusChanged {
             notifyStatus()
         }
@@ -498,8 +619,9 @@ public final class SibionicsCGMManager: CGMManager {
     /// Ask the sensor for the page at `from`.
     ///
     /// The transport deliberately drops `.requestHistory`; the manager turns it
-    /// into the protocol's own data request. Task 19 owns what to do with the
-    /// replayed pages beyond processing and journalling them here.
+    /// into the protocol's own data request. Paging during a replay is driven
+    /// from here as well: the session's restore deadline bounds a transfer that
+    /// stops making progress.
     private func requestHistory(from index: Int) {
         let index = max(index, 0)
         session.setLastIndex(index)
@@ -520,7 +642,14 @@ public final class SibionicsCGMManager: CGMManager {
 
     // MARK: - Reading path
 
-    /// Decode one notification and feed it to the session and pipeline.
+    /// Decode one notification and feed it to the session, the replay and the
+    /// pipeline.
+    ///
+    /// Publication rule during a replay: **nothing is published until the
+    /// journal is contiguous from its first minute, every stored sample has
+    /// been fed to the pipeline, and an incoming page continues that series at
+    /// the live frontier.** A replay page is journalled and fed, never
+    /// published — not a best-effort value and not its newest entry.
     ///
     /// Returns true when a published reading changed the visible status.
     @discardableResult
@@ -533,31 +662,128 @@ public final class SibionicsCGMManager: CGMManager {
         else { return false }
 
         // The pipeline requires ascending contiguous input; a page may arrive
-        // in wire order or descending.
-        let ordered = readings.sorted { $0.index < $1.index }
+        // in wire order or descending, and may repeat an index.
+        let ordered = Self.orderedUnique(readings)
         let now = now()
-        let pageIsLive = !history
-            || ordered.contains { Self.isCurrent($0.eventTime, now: now) }
+        let replayActiveBefore = historyReplay != nil
+        let wasRestoring = session.status == .restoringHistory
+        // While the manager owns a replay, the page is history even if it
+        // touches the current minute: the session must not leave `.restoring`
+        // on a history page, or the next page would be mistaken for a restart.
+        let pageIsLive = !replayActiveBefore
+            && (!wasRestoring || ordered.contains { Self.isCurrent($0.eventTime, now: now) })
+
         var statusChanged = apply(session.handleReadings(ordered, live: pageIsLive))
 
-        // A page that proved a session restart is set aside for the replay from
-        // index 0; feeding it to the pipeline now would create a gap.
-        guard session.status != .restoringHistory else { return statusChanged }
+        // A page that proved a session restart starts a new sensor session: its
+        // journal and pipeline describe the old one and cannot be reused.
+        if !wasRestoring, session.status == .restoringHistory {
+            beginHistoryReplay(clearJournal: true, reason: "restart")
+            publishedIndices.removeAll()
+            lastReplayError = nil
+        }
+        refineSessionStartFromReplay(ordered, now: now)
 
-        statusChanged = process(ordered, now: now) || statusChanged
+        if historyReplay != nil {
+            statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
+        } else if beginGapReplayIfNeeded(ordered, now: now) {
+            statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
+        } else {
+            statusChanged = process(ordered, now: now) || statusChanged
+        }
         return statusChanged
     }
 
+    /// Journal a replay page, feed the pipeline and ask for the next hole.
+    ///
+    /// The replay ends only on a page that continues a contiguous series into
+    /// the current minute. That page is processed normally afterwards, so its
+    /// readings are fed exactly once and the pipeline warmed by the replay
+    /// carries straight into live publication.
+    private func ingestReplayPage(_ ordered: [SibionicsReading], now: Date) -> Bool {
+        guard let replay = historyReplay else { return process(ordered, now: now) }
+
+        if replay.isContiguous, let next = replay.nextExpectedIndex {
+            let continuation = ordered.filter { $0.index >= next }
+            let startsAtNext = continuation.first?.index == next
+            let gapless = zip(continuation, continuation.dropFirst())
+                .allSatisfy { $1.index == $0.index + 1 }
+            if startsAtNext, gapless,
+               continuation.contains(where: { Self.isCurrent($0.eventTime, now: now) }) {
+                lastReplayError = nil
+                let statusChanged = clearActiveReplay()
+                return process(continuation, now: now) || statusChanged
+            }
+            if continuation.isEmpty,
+               ordered.contains(where: { Self.isCurrent($0.eventTime, now: now) }) {
+                // The live page re-delivered minutes the replay already holds.
+                // The series is complete; nothing new is publishable.
+                lastReplayError = nil
+                return clearActiveReplay()
+            }
+        }
+
+        historyReplay?.ingest(ordered)
+        if let fedTo = historyReplay?.lastReplayedIndex {
+            pipelineFrontier = max(pipelineFrontier ?? fedTo, fedTo)
+        }
+        persistReplayProgress()
+        replayDeadline = now.addingTimeInterval(SibionicsSessionTiming.restoreHistoryWindow)
+        requestNextReplayPage()
+        return false
+    }
+
+    /// Start a replay for a mid-session gap: a page jumped past the pipeline
+    /// frontier because the app missed minutes. The journal is kept (it holds
+    /// the series before the hole) and the pipeline is rebuilt from minute one.
+    private func beginGapReplayIfNeeded(_ readings: [SibionicsReading], now _: Date) -> Bool {
+        guard historyReplay == nil, let frontier = pipelineFrontier else { return false }
+        let fresh = readings.filter { $0.index > frontier }
+        guard let first = fresh.first?.index, first > frontier + 1 else { return false }
+        beginHistoryReplay(clearJournal: false, reason: "journal gap")
+        return true
+    }
+
+    /// Ask for the next page a replay still needs: the first hole below the
+    /// live cursor, or the cursor itself once the journal is contiguous.
+    private func requestNextReplayPage() {
+        guard historyReplay != nil else { return }
+        let target = max(session.lastIndex, (historyReplay?.lastReplayedIndex ?? 0) + 1)
+        guard target > 0 else { return }
+
+        let missing = journal.firstMissingIndex(from: 1, until: target)
+        let index = SibionicsSessionPolicy.dataRequestIndex(
+            lastIndex: target,
+            journalGapIndex: missing ?? 0,
+            backfillTurn: true
+        )
+        guard index != lastRequestedHistoryIndex else { return }
+        lastRequestedHistoryIndex = index
+        requestHistory(from: index)
+    }
+
+    /// Feed one page to the live pipeline and publish what the rules allow.
+    ///
+    /// Readings at or below the pipeline frontier are dropped before the
+    /// pipeline sees them. That is what keeps a re-delivered page (or the same
+    /// minutes under a refined sync epoch) from reaching the delegate twice.
     private func process(_ readings: [SibionicsReading], now: Date) -> Bool {
+        let fresh = readings.filter { reading in
+            guard let frontier = pipelineFrontier else { return true }
+            return reading.index > frontier
+        }
+        guard !fresh.isEmpty else { return false }
+
         let warmingUp = isWarmingUp(now: now)
         var sources: [SibionicsSourceSample] = []
-        sources.reserveCapacity(readings.count)
+        sources.reserveCapacity(fresh.count)
 
         var published: [(index: Int, mgdl: Float, at: Date)] = []
-        for reading in readings {
+        for reading in fresh {
             if let value = pipeline.process(reading),
                !warmingUp,
-               let mgdl = Self.publishableGlucose(value) {
+               let mgdl = Self.publishableGlucose(value),
+               !publishedIndices.contains(reading.index) {
                 published.append((reading.index, mgdl, reading.eventTime))
             }
             sources.append(
@@ -571,6 +797,7 @@ public final class SibionicsCGMManager: CGMManager {
                 )
             )
         }
+        pipelineFrontier = fresh.last?.index
 
         let snapshot = SibionicsPipelineSnapshot(
             sensitivity: state.sensitivity,
@@ -586,6 +813,7 @@ public final class SibionicsCGMManager: CGMManager {
         }
 
         for sample in published {
+            publishedIndices.insert(sample.index)
             recentReadings.append((sample.mgdl, sample.at))
         }
         if recentReadings.count > 2 {
@@ -623,6 +851,142 @@ public final class SibionicsCGMManager: CGMManager {
             delegate?.cgmManager(self, hasNew: .newData(samples))
         }
         return true
+    }
+
+    private func persistReplayProgress() {
+        let snapshot = SibionicsPipelineSnapshot(
+            sensitivity: state.sensitivity,
+            data: pipeline.snapshot()
+        )
+        mutate { state in
+            state.pipeline = snapshot.data
+        }
+    }
+
+    // MARK: - Replay lifecycle
+
+    /// Begin a replay from the journal's first minute with a fresh pipeline.
+    ///
+    /// - Parameters:
+    ///   - clearJournal: true for a restart or an upgrade, whose stored samples
+    ///     describe another session; false for a gap backfill, which must keep
+    ///     the series it already holds.
+    ///   - reason: a short log tag, never the serial.
+    private func beginHistoryReplay(clearJournal: Bool, reason: String) {
+        clearReplayState()
+        lastReplayError = nil
+        if clearJournal {
+            journal.clear()
+        }
+        pipeline = SibionicsStockPipeline(
+            sensorID: state.identity.serial,
+            variant: state.variant,
+            sensitivity: state.sensitivity
+        )
+        pipelineFrontier = nil
+        state.pipeline = nil
+
+        historyReplay = SibionicsHistoryReplay(journal: journal, pipeline: pipeline)
+        replayDeadline = now().addingTimeInterval(SibionicsSessionTiming.restoreHistoryWindow)
+        lastRequestedHistoryIndex = nil
+
+        if session.status != .restoringHistory {
+            _ = apply(session.beginHistoryRestore())
+        }
+
+        // A gap backfill re-feeds what the journal already holds; a restart or
+        // an upgrade starts with an empty one.
+        let fed = historyReplay?.ingest([]) ?? []
+        if let last = fed.last?.index {
+            pipelineFrontier = last
+        }
+
+        SibionicsLogger.info(
+            "history replay started (\(reason)) for "
+                + "\(SibionicsLogger.identifier(state.identity.serial))"
+        )
+    }
+
+    /// End the active replay, leaving the visible status in streaming.
+    @discardableResult
+    private func clearActiveReplay() -> Bool {
+        let wasRestoring = session.status == .restoringHistory
+        SibionicsLogger.info(
+            "history replay ended for \(SibionicsLogger.identifier(state.identity.serial))"
+        )
+        clearReplayState()
+        guard wasRestoring else { return false }
+        return apply(session.finishHistoryRestore())
+    }
+
+    private func clearReplayState() {
+        historyReplay = nil
+        replayDeadline = nil
+        lastRequestedHistoryIndex = nil
+    }
+
+    /// Replace a clock-filled start with one the sensor's own replay samples
+    /// prove, keeping the published-index set. A refined epoch changes the
+    /// sync identifiers of later samples; indices already delivered must not be
+    /// delivered again under the new identifier.
+    private func refineSessionStartFromReplay(_ samples: [SibionicsReading], now: Date) {
+        guard !session.sessionStartVerified,
+              let claimed = session.sessionStart,
+              let first = samples
+                  .filter({ $0.eventTime.timeIntervalSince1970 > 0 })
+                  .min(by: { $0.index < $1.index })
+        else { return }
+
+        let implied = SibionicsSessionPolicy.impliedStart(
+            index: first.index,
+            eventTime: first.eventTime
+        )
+        // A restart is detected at or after its session began. A sample that
+        // places the start after the detection instant is a later page whose
+        // index/event pairing does not describe the session start; the sensor
+        // clock may lead the phone by a few minutes, no more.
+        guard implied.timeIntervalSince1970 > 0,
+              implied <= now.addingTimeInterval(5 * 60),
+              implied <= claimed.addingTimeInterval(5 * 60)
+        else { return }
+
+        session.adoptVerifiedSessionStart(implied)
+        persistRuntimeState()
+        SibionicsLogger.info(
+            "session start refined from replay for "
+                + "\(SibionicsLogger.identifier(state.identity.serial))"
+        )
+    }
+
+    /// The test and UI seam for a sensor-derived start that replaces a
+    /// clock-filled one. Production calls the private form during replay.
+    func refineSessionStartFromReplay(_ samples: [SibionicsReading]) {
+        lock.lock()
+        refineSessionStartFromReplay(samples, now: now())
+        lock.unlock()
+    }
+
+    // MARK: - Upgrade path
+
+    /// Download the sensor's history from index 1 and replay it before the
+    /// first live value.
+    ///
+    /// The upgrade from the previous driver cannot restore the vendor core's
+    /// index-derived state, so the journal and pipeline are rebuilt. Safe to
+    /// call more than once: an active replay is left alone.
+    public func startUpgradeReplay() {
+        lock.lock()
+        guard historyReplay == nil else {
+            lock.unlock()
+            return
+        }
+        beginHistoryReplay(clearJournal: true, reason: "upgrade")
+        requestHistory(from: 0)
+        persistRuntimeState()
+        persistReplayProgress()
+        lock.unlock()
+
+        notifyStatus()
     }
 
     // MARK: - Persistence
@@ -690,6 +1054,39 @@ public final class SibionicsCGMManager: CGMManager {
         }
         deadlineWorkItem = work
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + interval, execute: work)
+    }
+
+    /// The reset gate needs a clock of its own: a quiet V120 stream arms no
+    /// session deadline, and the maintenance window must still be evaluated.
+    /// The first check is one interval after launch, then one per interval
+    /// while the manager lives.
+    private func scheduleMaintenanceCheck() {
+        lock.lock()
+        let variant = state.variant
+        lock.unlock()
+        guard variant == .sibionics2 else { return }
+
+        maintenanceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.maintenanceFired()
+        }
+        maintenanceWorkItem = work
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + Self.resetComfortRecheck,
+            execute: work
+        )
+    }
+
+    private func maintenanceFired() {
+        lock.lock()
+        let mayReset = historyReplay == nil
+            && !Self.isTerminal(session.status)
+            && session.status == .streaming
+        lock.unlock()
+        if mayReset {
+            maybeExecuteAutomaticReset()
+        }
+        scheduleMaintenanceCheck()
     }
 
     private func notifyStatus() {
@@ -837,6 +1234,79 @@ public final class SibionicsCGMManager: CGMManager {
         )
     }
 
+    // MARK: - Reset execution
+
+    /// Write the SIBIONICS2 maintenance reset once for the current decision.
+    ///
+    /// The comfort gate has the last word: a decision that is not `resetNow`
+    /// writes nothing. After a write the guard suppresses another automatic
+    /// attempt for ``autoResetBackoff`` and discards pre-reset notifications
+    /// until the link drops, because the sensor is rebooting. The reset's date
+    /// and result are persisted (hashed identifier only, never the serial) so
+    /// the settings screen can show them.
+    ///
+    /// - Returns: true when the packet was sent.
+    @discardableResult
+    public func executeReset() -> Bool {
+        lock.lock()
+        guard !resetInFlight, historyReplay == nil else {
+            lock.unlock()
+            return false
+        }
+        let at = now()
+        let decision = resetDecision(now: at)
+        guard decision.resetNow else {
+            lock.unlock()
+            return false
+        }
+
+        resetInFlight = true
+        resetNotBefore = at.addingTimeInterval(Self.autoResetBackoff)
+        discardUntilDisconnect = true
+        postResetGuardDeadline = at.addingTimeInterval(Self.postResetDiscardTimeout)
+        let identifier = SibionicsLogger.identifier(state.identity.serial)
+        lock.unlock()
+
+        transport.send(.write(
+            SibionicsTransportCharacteristic.writeFF32,
+            Data(SibionicsHandshake.reset())
+        ))
+        mutate { state in
+            state.lastResetAt = at
+            state.lastResetResult = Self.resetResultSent
+        }
+        SibionicsLogger.info("maintenance reset sent for \(identifier)")
+        notifyStatus()
+        return true
+    }
+
+    /// The automatic writer: called after a session tick. The guard inside
+    /// ``executeReset()`` is what makes a still-true decision free.
+    private func maybeExecuteAutomaticReset() {
+        let at = now()
+        updateResetGuard(now: at)
+        guard !resetInFlight, resetDecision(now: at).resetNow else { return }
+        executeReset()
+    }
+
+    /// Let a sent reset's guard expire. The backoff is absolute: whether the
+    /// sensor took the reset or ignored it, no second packet is written for
+    /// six hours. A decision that is still true afterwards is a retry, not a
+    /// duplicate.
+    private func updateResetGuard(now: Date) {
+        guard resetInFlight, let resetNotBefore, now >= resetNotBefore else { return }
+        resetInFlight = false
+        self.resetNotBefore = nil
+    }
+
+    private func updatePostResetGuard(now: Date) {
+        guard discardUntilDisconnect, let deadline = postResetGuardDeadline, now >= deadline else {
+            return
+        }
+        discardUntilDisconnect = false
+        postResetGuardDeadline = nil
+    }
+
     // MARK: - Reset input
 
     /// The comfort-gate glucose, only while it is a current value.
@@ -887,6 +1357,39 @@ public final class SibionicsCGMManager: CGMManager {
     }
 
     // MARK: - Helpers
+
+    /// Whether a history transfer is in flight. While true the publish gate is
+    /// closed: no replayed reading reaches the delegate.
+    var isReplayingHistory: Bool {
+        withLock { historyReplay != nil }
+    }
+
+    /// Whether the active replay covers a gapless series from its first minute
+    /// and has fed all of it.
+    var isHistoryReplayContiguous: Bool {
+        withLock { historyReplay?.isContiguous ?? false }
+    }
+
+    /// The number of records in the sensor's journal, for tests and diagnostics.
+    var journalSampleCount: Int {
+        journal.samples.count
+    }
+
+    /// Whether pre-reset notifications are being discarded until the link drops.
+    var isPostResetGuardActive: Bool {
+        withLock { discardUntilDisconnect }
+    }
+
+    /// Sort by index and drop repeated indices, keeping the earliest event time.
+    /// The pipeline requires ascending contiguous input and a page may arrive
+    /// in wire order.
+    private static func orderedUnique(_ readings: [SibionicsReading]) -> [SibionicsReading] {
+        let sorted = readings.sorted {
+            $0.index != $1.index ? $0.index < $1.index : $0.eventTime < $1.eventTime
+        }
+        var seen = Set<Int>()
+        return sorted.filter { seen.insert($0.index).inserted }
+    }
 
     /// The publication gate (R53): non-finite and out-of-range values never
     /// leave the manager.

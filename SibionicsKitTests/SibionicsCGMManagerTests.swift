@@ -162,6 +162,30 @@ final class SibionicsCGMManagerTests: XCTestCase {
         transport.emit(.notification(notifyTag, v120Handshake(0x08)))
     }
 
+    private func emitPages(
+        _ transport: FakeTransport,
+        from: Int,
+        through: Int,
+        pageSize: Int = 5,
+        sessionStart: Date
+    ) {
+        var index = from
+        while index <= through {
+            let count = min(pageSize, through - index + 1)
+            let baseTime = UInt32(sessionStart.timeIntervalSince1970)
+                + UInt32((index - 1) * 60)
+            transport.emit(.notification(
+                notifyTag,
+                v120DataFrame(
+                    baseIndex: UInt16(index),
+                    baseEventTime: baseTime,
+                    entries: entries(count: count)
+                )
+            ))
+            index += count
+        }
+    }
+
     private func authenticate(_ transport: FakeTransport) {
         transport.emit(.connected)
         transport.emit(.servicesResolved)
@@ -213,17 +237,11 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertEqual(manager.cgmStatusHighlight?.state, .normalCGM)
 
         // 121 minutes after the sensor's own start the warm-up is over and the
-        // same pipeline value is publishable.
+        // same pipeline value is publishable. The minutes in between are
+        // delivered as contiguous pages: a jump would be a journal gap, and a
+        // gap blocks live values until it is backfilled (Task 19).
         clock.date = start.addingTimeInterval(121 * 60)
-        let laterBase = base + 120 * 60
-        transport.emit(.notification(
-            notifyTag,
-            v120DataFrame(
-                baseIndex: 121,
-                baseEventTime: laterBase,
-                entries: entries(count: 5, rawTenths: 88, temperatureTenths: 340)
-            )
-        ))
+        emitPages(transport, from: 6, through: 125, pageSize: 20, sessionStart: start)
 
         XCTAssertFalse(manager.cgmManagerStatus.inSensorWarmup)
         XCTAssertGreaterThan(fetch(manager).count, 0)
@@ -303,14 +321,6 @@ final class SibionicsCGMManagerTests: XCTestCase {
         )
         driveToStreaming(transport)
 
-        // Warm the pipeline so the post-restart page has a value to publish.
-        let base = UInt32(clock.date.timeIntervalSince1970) - 9 * 60
-        transport.emit(.notification(
-            notifyTag,
-            v120DataFrame(baseIndex: 100, baseEventTime: base, entries: entries(count: 10))
-        ))
-        _ = fetch(manager)
-
         // A confirmed restart whose page carries no event time. The policy
         // substitutes the phone clock; that start is unverified but is still
         // the only age estimate available for warm-up.
@@ -319,24 +329,28 @@ final class SibionicsCGMManagerTests: XCTestCase {
             v120DataFrame(baseIndex: 1, baseEventTime: 0, entries: entries(count: 1))
         ))
         XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertEqual(manager.session.sessionStart, clock.date)
         XCTAssertFalse(manager.session.sessionStartVerified)
 
-        // A usable live page exits the restore. The approx start is "now", so
-        // warm-up must suppress the value; lifetime must stay unknown.
-        let liveBase = UInt32(clock.date.timeIntervalSince1970)
-        transport.emit(.notification(
-            notifyTag,
-            v120DataFrame(
-                baseIndex: 6,
-                baseEventTime: liveBase,
-                entries: entries(count: 1, rawTenths: 90, temperatureTenths: 340)
-            )
-        ))
+        // Nothing may be published while the replay is in flight. The sensor's
+        // own history carries real event times, so the clock-filled start is
+        // refined once the replay proves it; the start is minutes old, so the
+        // warm-up still suppresses every value.
+        let sensorStart = clock.date.addingTimeInterval(-60)
+        emitPages(transport, from: 1, through: 6, pageSize: 5, sessionStart: sensorStart)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.currentState.sessionStartVerified)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
+
+        // A usable live page ends the replay; the refined start is still inside
+        // the warm-up window, so the value is suppressed and lifetime progress
+        // is available from the sensor-derived start.
+        emitPages(transport, from: 7, through: 11, pageSize: 5, sessionStart: sensorStart)
 
         XCTAssertEqual(manager.session.status, .streaming)
         XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
         XCTAssertEqual(fetch(manager).count, 0)
-        XCTAssertNil(manager.cgmLifecycleProgress)
+        XCTAssertNotNil(manager.cgmLifecycleProgress)
     }
 
     func testPhoneClockStartIsNotMarkedVerified() {

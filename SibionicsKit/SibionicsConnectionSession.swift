@@ -104,6 +104,47 @@ public final class SibionicsConnectionSession {
         lastIndex = max(index, 0)
     }
 
+    /// Enter a caller-driven history restore, as the upgrade path and a
+    /// journal-gap backfill need.
+    ///
+    /// A restart already enters this state from ``handleReadings(_:live:)``;
+    /// this entry point exists for a transfer the caller starts itself. It
+    /// publishes `.restoringHistory`, arms the bounded restore window and keeps
+    /// the visible status there until the caller calls
+    /// ``finishHistoryRestore()`` or a live reading arrives.
+    public func beginHistoryRestore() -> [SibionicsSessionAction] {
+        guard !terminal else { return [] }
+        if restoringHistory {
+            arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+            return []
+        }
+        restoringHistory = true
+        arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+        return transition(.restoringHistory).map { [$0] } ?? []
+    }
+
+    /// Leave a caller-driven history restore after the series became
+    /// contiguous. Nothing is published by the session itself.
+    public func finishHistoryRestore() -> [SibionicsSessionAction] {
+        guard restoringHistory else { return [] }
+        restoringHistory = false
+        clear(.restoreHistory)
+        return transition(.streaming).map { [$0] } ?? []
+    }
+
+    /// Replace a clock-filled start with one the sensor's own samples prove.
+    ///
+    /// A restart whose page carries no event time falls back to the caller's
+    /// clock. That start is only an age estimate; once replay pages carry real
+    /// event times for the same session, the sensor-derived start is the one
+    /// lifetime and sample identity must use. Callers must not refine a start
+    /// that is already verified.
+    public func adoptVerifiedSessionStart(_ start: Date) {
+        guard !terminal else { return }
+        sessionStart = start
+        sessionStartVerified = true
+    }
+
     /// Leave a terminal or failed state after the caller handled it. Keeps the
     /// cursor, session identity and protocol mode; clears per-connection and
     /// backoff state.

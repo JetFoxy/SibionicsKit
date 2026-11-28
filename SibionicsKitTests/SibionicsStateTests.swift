@@ -20,7 +20,11 @@ final class SibionicsStateTests: XCTestCase {
         )
     }
 
-    private func makeState(serial: String? = nil) -> SibionicsState {
+    private func makeState(
+        serial: String? = nil,
+        lastResetAt: Date? = nil,
+        lastResetResult: String? = nil
+    ) -> SibionicsState {
         SibionicsState(
             identity: identity(serial: serial),
             protocolMode: .v120,
@@ -34,6 +38,8 @@ final class SibionicsStateTests: XCTestCase {
             autoResetDays: 22,
             postponedUntil: postponed,
             lastReminderAt: reminder,
+            lastResetAt: lastResetAt,
+            lastResetResult: lastResetResult,
             pipeline: SibionicsPipelineSnapshot(
                 sensitivity: 1.44,
                 data: Data([0x53, 0x42, 0x50, 0x31])
@@ -152,6 +158,29 @@ final class SibionicsStateTests: XCTestCase {
         raw[SibionicsState.rawStateKey] = try JSONSerialization.data(withJSONObject: object)
 
         XCTAssertEqual(SibionicsStateDecoder.decode(raw), state)
+    }
+
+    /// A state written before the reset record existed must decode: both
+    /// fields are optional, and the upgrade path cannot carry them.
+    func testStateWithoutResetRecordDecodes() throws {
+        let state = makeState(
+            lastResetAt: sessionStart.addingTimeInterval(60),
+            lastResetResult: "sent"
+        )
+        let data = try JSONEncoder().encode(state)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        object.removeValue(forKey: "lastResetAt")
+        object.removeValue(forKey: "lastResetResult")
+
+        let older = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try JSONDecoder().decode(SibionicsState.self, from: older)
+
+        XCTAssertNil(decoded.lastResetAt)
+        XCTAssertNil(decoded.lastResetResult)
+        XCTAssertEqual(decoded.identity, state.identity)
+        XCTAssertEqual(decoded.lastIndex, state.lastIndex)
     }
 
     func testCorruptStateReturnsNil() throws {
