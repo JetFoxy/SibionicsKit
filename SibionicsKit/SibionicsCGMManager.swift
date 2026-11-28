@@ -691,6 +691,11 @@ public final class SibionicsCGMManager: CGMManager {
         } else {
             statusChanged = process(ordered, now: now) || statusChanged
         }
+        // A gap backfill entered `.restoringHistory` inside this call; the UI
+        // must see the gate, not wait for the next page.
+        if !replayActiveBefore, historyReplay != nil {
+            statusChanged = true
+        }
         return statusChanged
     }
 
