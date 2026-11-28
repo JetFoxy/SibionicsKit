@@ -41,6 +41,12 @@ final class SibionicsPluginTests: XCTestCase {
         )
 
         XCTAssertTrue(bundle.load(), "the plugin executable should load")
+        let uiFramework = bundle.bundleURL
+            .appendingPathComponent("Frameworks/SibionicsKitUI.framework")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: uiFramework.path),
+            "the UI framework travels inside the plugin, so its strings table resolves in a host that does not link it"
+        )
         let principalClass = try XCTUnwrap(
             bundle.principalClass as? NSObject.Type,
             "NSPrincipalClass must name a class in the plugin"

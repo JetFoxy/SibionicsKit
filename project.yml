@@ -69,6 +69,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: SibionicsKitPlugin/Info.plist
         WRAPPER_EXTENSION: loopplugin
+        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/Frameworks @loader_path/Frameworks
     dependencies:
       - target: SibionicsKit
         embed: true
