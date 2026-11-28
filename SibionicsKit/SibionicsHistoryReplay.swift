@@ -29,6 +29,9 @@ public struct SibionicsHistoryReplay {
     /// The highest journal index that has been fed to the pipeline. `nil` until
     /// the first sample is fed.
     private var lastFedIndex: Int?
+    /// How many journal records have been fed. The manager uses this for
+    /// progress and to tell "a page arrived" from "the replay advanced".
+    private var fedCount = 0
 
     /// - Parameters:
     ///   - journal: the sensor's append-only journal. Samples already on disk
@@ -65,6 +68,11 @@ public struct SibionicsHistoryReplay {
         lastFedIndex
     }
 
+    /// How many journal records have been fed to the pipeline.
+    public var replayedCount: Int {
+        fedCount
+    }
+
     /// Journals every new sample and feeds the pipeline along the contiguous
     /// prefix.
     ///
@@ -95,6 +103,7 @@ public struct SibionicsHistoryReplay {
             let reading = Self.reading(for: sample)
             _ = pipeline.process(reading)
             lastFedIndex = sample.index
+            fedCount += 1
             fed.append(reading)
         }
         return fed

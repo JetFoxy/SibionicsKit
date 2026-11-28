@@ -18,6 +18,10 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         var date = Date(timeIntervalSince1970: 1_700_000_000)
     }
 
+    private final class Uptime {
+        var value: TimeInterval = 0
+    }
+
     private final class FakeTransport: SibionicsTransporting {
         var onEvent: (SibionicsTransportEvent) -> Void = { _ in }
         private(set) var sent: [SibionicsSessionAction] = []
@@ -95,7 +99,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         startVerified: Bool = false,
         lastIndex: Int? = nil,
         lastGlucose: Float? = nil,
-        lastReadingAt: Date? = nil
+        lastReadingAt: Date? = nil,
+        uptime: (() -> TimeInterval)? = nil
     ) -> (SibionicsCGMManager, FakeTransport) {
         let state = SibionicsState(
             identity: identity(variant: variant),
@@ -107,12 +112,13 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             lastGlucoseMgdl: lastGlucose,
             lastReadingAt: lastReadingAt
         )
-        return makeManager(state: state, clock: clock)
+        return makeManager(state: state, clock: clock, uptime: uptime)
     }
 
     private func makeManager(
         state: SibionicsState,
-        clock: Clock
+        clock: Clock,
+        uptime: (() -> TimeInterval)? = nil
     ) -> (SibionicsCGMManager, FakeTransport) {
         let transport = FakeTransport()
         let directory = newJournalDirectory()
@@ -120,7 +126,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             state: state,
             transport: transport,
             journalDirectory: directory,
-            now: { clock.date }
+            now: { clock.date },
+            uptime: uptime ?? { ProcessInfo.processInfo.systemUptime }
         )
         return (manager, transport)
     }
@@ -537,6 +544,93 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         XCTAssertEqual(fetch(manager).count, 0)
     }
 
+    func testReplayWithoutProgressTimesOut() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+
+        // A repeated page adds no journal records, so it must not buy another
+        // 180 s: the window keeps running from the last real progress.
+        clock.date = clock.date.addingTimeInterval(170)
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        clock.date = clock.date.addingTimeInterval(20)
+        manager.tick()
+
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertEqual(manager.lastReplayError, SibionicsCGMManager.replayTimeoutMessage)
+        XCTAssertEqual(fetch(manager).count, 0)
+    }
+
+    func testReplayAbsoluteCapEndsReplay() {
+        let clock = Clock()
+        let uptime = Uptime()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500,
+            uptime: { uptime.value }
+        )
+        driveToStreaming(transport)
+
+        emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        // Every page still makes progress and is under the 180 s window, so
+        // only the absolute ceiling can end this transfer.
+        uptime.value = SibionicsCGMManager.maximumReplayDuration
+        emitPages(transport, from: 6, through: 10, sessionStart: start)
+
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertEqual(manager.lastReplayError, SibionicsCGMManager.replayTimeoutMessage)
+        XCTAssertEqual(fetch(manager).count, 0)
+    }
+
+    func testHistoryReplayProgressIsPublic() throws {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-16 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: clock.date.addingTimeInterval(-3 * 60 * 60),
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertEqual(try XCTUnwrap(manager.historyReplayProgress), 1, accuracy: 0.001)
+
+        // Indices 6...10 are missing: half the stored series is still unfed.
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+        emitPages(transport, from: 11, through: 15, sessionStart: start)
+        XCTAssertEqual(try XCTUnwrap(manager.historyReplayProgress), 0.5, accuracy: 0.001)
+
+        emitPages(transport, from: 6, through: 10, sessionStart: start)
+        XCTAssertEqual(try XCTUnwrap(manager.historyReplayProgress), 1, accuracy: 0.001)
+
+        // Reaching the live minute ends the replay; there is no progress to
+        // show while streaming.
+        emitPages(transport, from: 16, through: 20, sessionStart: start)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertNil(manager.historyReplayProgress)
+    }
+
     func testLaunchRebuildsPipelineWhenJournalIsAheadOfState() {
         let clock = Clock()
         let start = clock.date.addingTimeInterval(-3 * 60 * 60)
@@ -586,6 +680,128 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         )
         XCTAssertFalse(relaunched.isReplayingHistory)
         XCTAssertGreaterThan(fetch(relaunched).count, 0)
+    }
+
+    func testLaunchReplayTimeoutWaitsForConnect() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true
+        )
+        let directory = newJournalDirectory()
+
+        let firstTransport = FakeTransport()
+        let first = SibionicsCGMManager(
+            state: state,
+            transport: firstTransport,
+            journalDirectory: directory,
+            now: { clock.date }
+        )
+        driveToStreaming(firstTransport)
+        emitPages(firstTransport, from: 1, through: 6, sessionStart: start)
+        XCTAssertEqual(first.journalSampleCount, 6)
+
+        let transport = FakeTransport()
+        let relaunched = SibionicsCGMManager(
+            state: state,
+            transport: transport,
+            journalDirectory: directory,
+            now: { clock.date }
+        )
+        XCTAssertTrue(relaunched.isReplayingHistory)
+
+        // Still scanning: a slow connect must not consume the 180 s transfer
+        // window and report an unfinished history transfer.
+        clock.date = clock.date.addingTimeInterval(181)
+        relaunched.tick()
+        XCTAssertTrue(relaunched.isReplayingHistory)
+        XCTAssertNil(relaunched.lastReplayError)
+
+        driveToStreaming(transport)
+        clock.date = clock.date.addingTimeInterval(181)
+        relaunched.tick()
+
+        XCTAssertFalse(relaunched.isReplayingHistory)
+        XCTAssertEqual(relaunched.lastReplayError, SibionicsCGMManager.replayTimeoutMessage)
+    }
+
+    func testMidSessionGapBlocksPublicationUntilBackfilled() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-120 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true
+        )
+        driveToStreaming(transport)
+
+        emitPages(transport, from: 1, through: 100, pageSize: 10, sessionStart: start)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+
+        // Minutes 101...110 were missed: the page jumps past the frontier.
+        emitPages(transport, from: 111, through: 115, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertEqual(fetch(manager).count, 0)
+
+        // The backfill closes the hole; nothing is published from the replay.
+        emitPages(transport, from: 101, through: 110, pageSize: 10, sessionStart: start)
+        XCTAssertTrue(manager.isHistoryReplayContiguous)
+        XCTAssertEqual(fetch(manager).count, 0)
+
+        // The live frontier continues and publication resumes.
+        emitPages(transport, from: 116, through: 120, sessionStart: start)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
+    func testFreshStateMidWearStartsReplayFromIndexOne() {
+        let clock = Clock()
+        let (manager, transport) = makeManager(clock: clock)
+        driveToStreaming(transport)
+
+        // A sensor that has been running for 500 minutes: the first page this
+        // fresh state sees is 501..., not a series the cold pipeline may start
+        // from.
+        let sensorStart = clock.date.addingTimeInterval(-500 * 60)
+        emitPages(transport, from: 501, through: 505, sessionStart: sensorStart)
+
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(transport.historyRequests.contains(
+            Data(SibionicsHandshake.dataRequest(lastIndex: 1))
+        ))
+    }
+
+    func testCentralOffDuringReplayKeepsRestoringStatus() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+
+        // The radio goes off mid-replay. The gate stays closed, so the visible
+        // state must not say streaming.
+        transport.emit(.centralStateChanged(false))
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        transport.emit(.centralStateChanged(true))
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertEqual(fetch(manager).count, 0)
     }
 
     // MARK: - Upgrade path
@@ -776,5 +992,92 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         XCTAssertNil(manager.currentState.lastResetAt)
         XCTAssertNil(manager.currentState.lastResetResult)
         XCTAssertFalse(manager.isPostResetGuardActive)
+    }
+
+    func testPostResetGuardExpiresWithoutADisconnect() {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-22 * 24 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: start,
+            startVerified: true
+        )
+        driveToStreaming(transport)
+        emitPages(
+            transport,
+            from: 1,
+            through: 6,
+            sessionStart: now.addingTimeInterval(-6 * 60)
+        )
+        _ = fetch(manager)
+        XCTAssertTrue(manager.executeReset())
+        XCTAssertTrue(manager.isPostResetGuardActive)
+
+        // A quiet stream arms no session deadline, so the guard must expire on
+        // its own clock. Inside 15 s the notification is still discarded.
+        clock.date = clock.date.addingTimeInterval(5)
+        let before = manager.journalSampleCount
+        emitPages(
+            transport,
+            from: 7,
+            through: 11,
+            sessionStart: now.addingTimeInterval(-6 * 60)
+        )
+        XCTAssertTrue(manager.isPostResetGuardActive)
+        XCTAssertEqual(manager.journalSampleCount, before)
+        XCTAssertEqual(fetch(manager).count, 0)
+
+        // After the guard's window the same page is processed normally: a
+        // sensor that ignored the reset and stayed connected is not muted
+        // until relaunch.
+        clock.date = clock.date.addingTimeInterval(16)
+        emitPages(
+            transport,
+            from: 7,
+            through: 11,
+            sessionStart: now.addingTimeInterval(-6 * 60)
+        )
+        XCTAssertFalse(manager.isPostResetGuardActive)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
+    func testLivePublicationClearsStaleReplayError() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        emitRawPage(transport, baseIndex: 1, count: 1, baseEventTime: 0)
+        XCTAssertTrue(manager.isReplayingHistory)
+        clock.date = clock.date.addingTimeInterval(181)
+        manager.tick()
+        XCTAssertEqual(manager.lastReplayError, SibionicsCGMManager.replayTimeoutMessage)
+        XCTAssertEqual(manager.session.status, .failed(SibionicsCGMManager.replayTimeoutMessage))
+
+        // Recover on a later connection and publish a live value: the healthy
+        // stream must clear the settings-screen error.
+        clock.date = clock.date.addingTimeInterval(3 * 60 * 60)
+        transport.emit(.disconnected(nil))
+        transport.emit(.connected)
+        transport.emit(.servicesResolved)
+        transport.emit(.addressResolved(address))
+        transport.emit(.notification(notifyTag, v120Handshake(0x01)))
+        transport.emit(.notification(notifyTag, v120Handshake(0x08)))
+        emitPages(
+            transport,
+            from: 1,
+            through: 6,
+            sessionStart: clock.date.addingTimeInterval(-6 * 60)
+        )
+
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+        XCTAssertNil(manager.lastReplayError)
     }
 }

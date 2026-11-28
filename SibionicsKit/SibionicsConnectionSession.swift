@@ -112,14 +112,21 @@ public final class SibionicsConnectionSession {
     /// publishes `.restoringHistory`, arms the bounded restore window and keeps
     /// the visible status there until the caller calls
     /// ``finishHistoryRestore()`` or a live reading arrives.
-    public func beginHistoryRestore() -> [SibionicsSessionAction] {
+    /// - Parameter armDeadline: false while the link is not up yet. The caller
+    ///   arms the window from `handleConnected` instead, so a slow connect is
+    ///   not reported as a history timeout.
+    public func beginHistoryRestore(armDeadline: Bool = true) -> [SibionicsSessionAction] {
         guard !terminal else { return [] }
         if restoringHistory {
-            arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+            if armDeadline {
+                arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+            }
             return []
         }
         restoringHistory = true
-        arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+        if armDeadline {
+            arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+        }
         return transition(.restoringHistory).map { [$0] } ?? []
     }
 
@@ -328,11 +335,19 @@ public final class SibionicsConnectionSession {
             requestedData = false
             authAccepted = false
             awaitingAuthAccept = false
-            restoringHistory = false
             servicesReady = false
             protocolStarted = false
             noDataAuthAccepts = 0
-            guard !terminal, status != .idle else { return [] }
+            // A history replay survives the radio going off: the caller still
+            // has the gate closed, and dropping the visible state here would
+            // let the next page publish as if the series were complete.
+            guard !terminal else { return [] }
+            if restoringHistory {
+                guard status != .restoringHistory else { return [] }
+                status = .restoringHistory
+                return [.publishStatus(.restoringHistory)]
+            }
+            guard status != .idle else { return [] }
             status = .idle
             return [.publishStatus(.idle)]
         }
@@ -417,8 +432,9 @@ public final class SibionicsConnectionSession {
             requestedData = false
             authAccepted = false
             awaitingAuthAccept = false
-            restoringHistory = false
-            status = .idle
+            // The radio went off mid-replay. Keep the restore marker and the
+            // visible state so the caller's gate and the UI stay consistent.
+            status = restoringHistory ? .restoringHistory : .idle
             return []
         }
 

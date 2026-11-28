@@ -420,7 +420,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
         let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
         transport.emit(.notification(
             notifyTag,
-            v120DataFrame(baseIndex: 100, baseEventTime: firstMinute, entries: entries(count: 10))
+            v120DataFrame(baseIndex: 1, baseEventTime: firstMinute, entries: entries(count: 10))
         ))
 
         let firstFetch = fetch(manager)
@@ -443,7 +443,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
         let base = UInt32(now.timeIntervalSince1970) - 9 * 60
         sourceTransport.emit(.notification(
             notifyTag,
-            v120DataFrame(baseIndex: 100, baseEventTime: base, entries: entries(count: 10))
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 10))
         ))
         XCTAssertFalse(fetch(source).isEmpty)
         let snapshot = try XCTUnwrap(source.currentState.pipeline)
@@ -454,7 +454,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
             sensitivity: 1.44,
             sessionStart: start,
             sessionStartVerified: true,
-            lastIndex: 110,
+            lastIndex: 11,
             pipeline: SibionicsPipelineSnapshot(sensitivity: 1.44, data: snapshot)
         )
         let (restored, restoredTransport) = makeManager(state: matching, clock: clock)
@@ -464,7 +464,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
         sourceTransport.emit(.notification(
             notifyTag,
             v120DataFrame(
-                baseIndex: 110,
+                baseIndex: 11,
                 baseEventTime: nextBase,
                 entries: entries(count: 5, rawTenths: 90, temperatureTenths: 340)
             )
@@ -477,7 +477,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
         restoredTransport.emit(.notification(
             notifyTag,
             v120DataFrame(
-                baseIndex: 110,
+                baseIndex: 11,
                 baseEventTime: nextBase,
                 entries: entries(count: 5, rawTenths: 90, temperatureTenths: 340)
             )
@@ -496,7 +496,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
         coldTransport.emit(.notification(
             notifyTag,
             v120DataFrame(
-                baseIndex: 110,
+                baseIndex: 11,
                 baseEventTime: nextBase,
                 entries: entries(count: 5, rawTenths: 90, temperatureTenths: 340)
             )

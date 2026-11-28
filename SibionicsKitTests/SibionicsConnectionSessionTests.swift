@@ -766,7 +766,7 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         XCTAssertEqual(session.reconnectDelay, 2)
     }
 
-    func testCentralOffClearsHistoryRestore() throws {
+    func testCentralOffKeepsHistoryRestore() throws {
         let clock = Clock()
         let session = makeSession(clock: clock)
         openLink(session, address: address)
@@ -776,14 +776,17 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         _ = session.handleReadings([reading(index: 1, at: clock.date)], live: true)
         XCTAssertEqual(session.status, .restoringHistory)
 
-        XCTAssertEqual(session.handle(.centralStateChanged(false)), [.publishStatus(.idle)])
-        XCTAssertEqual(session.status, .idle)
+        // The gate is still closed, so the radio going off must not make the
+        // next page look like a live stream (Task 19 review, Important 5).
+        XCTAssertEqual(session.handle(.centralStateChanged(false)), [])
+        XCTAssertEqual(session.status, .restoringHistory)
         XCTAssertTrue(session.deadlines.isEmpty)
 
-        XCTAssertEqual(session.handle(.centralStateChanged(true)), [.publishStatus(.scanning)])
-        XCTAssertEqual(session.status, .scanning)
-        XCTAssertEqual(session.handle(.connected), [.publishStatus(.connecting)])
-        XCTAssertEqual(session.status, .connecting)
+        XCTAssertEqual(session.handle(.centralStateChanged(true)), [])
+        XCTAssertEqual(session.status, .restoringHistory)
+        XCTAssertEqual(session.handle(.connected), [])
+        XCTAssertEqual(session.status, .restoringHistory)
+        XCTAssertFalse(session.deadlines.isEmpty)
     }
 
     func testRestoredSessionStartIsReused() throws {
