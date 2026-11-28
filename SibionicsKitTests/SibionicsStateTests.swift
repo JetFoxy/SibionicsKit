@@ -27,6 +27,7 @@ final class SibionicsStateTests: XCTestCase {
             sensitivity: 1.44,
             address: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x0F],
             sessionStart: sessionStart,
+            sessionStartVerified: true,
             lastIndex: 1234,
             lastGlucoseMgdl: 112.5,
             autoResetDays: 22,
@@ -48,6 +49,7 @@ final class SibionicsStateTests: XCTestCase {
         protocolValue: Int? = 2,
         lastIndex: Int? = 1234,
         start: Date? = nil,
+        startVerified: Bool? = true,
         mac: String? = "AA:BB:CC:DD:EE:0F",
         qrSerial: String? = nil,
         shortCode: String? = "ABCD1270",
@@ -82,7 +84,6 @@ final class SibionicsStateTests: XCTestCase {
         var raw: [String: Any] = [
             "sensorSerial": serial,
             "sensorStartDate": start ?? sessionStart,
-            "sensorStartDateVerified": true,
             "sensorExpectedEndDate": (start ?? sessionStart).addingTimeInterval(14 * 24 * 60 * 60),
             "calibrationPoints": Data("[]".utf8),
             "calibrationAlgorithm": "adaptiveEnsemble",
@@ -90,6 +91,9 @@ final class SibionicsStateTests: XCTestCase {
             "uploadReadings": true,
             "latestReadingDate": sessionStart.addingTimeInterval(1234 * 60),
         ]
+        if let startVerified {
+            raw["sensorStartDateVerified"] = startVerified
+        }
         if let glucose {
             raw["latestGlucoseMgDl"] = glucose
         }
@@ -113,6 +117,7 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(decoded.address, state.address)
         XCTAssertEqual(decoded.pipeline, state.pipeline)
         XCTAssertEqual(decoded.sensitivity, 1.44)
+        XCTAssertTrue(decoded.sessionStartVerified)
     }
 
     func testStateBridgeRoundTrip() throws {
@@ -217,6 +222,41 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(state.address, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x0F])
         XCTAssertEqual(state.lastGlucoseMgdl, 112.5)
         XCTAssertEqual(state.sensitivity, 1.27)
+        XCTAssertTrue(state.sessionStartVerified)
+    }
+
+    func testVerifiedStartIsMigrated() throws {
+        let raw = legacyRawState(startVerified: true)
+
+        let state = try XCTUnwrap(SibionicsStateDecoder.decodeLegacy(raw))
+
+        XCTAssertEqual(state.sessionStart, sessionStart)
+        XCTAssertTrue(state.sessionStartVerified)
+    }
+
+    func testUnverifiedLegacyStartIsMarkedUnverified() throws {
+        let raw = legacyRawState(startVerified: false)
+
+        let state = try XCTUnwrap(SibionicsStateDecoder.decodeLegacy(raw))
+
+        XCTAssertEqual(state.sessionStart, sessionStart)
+        XCTAssertFalse(state.sessionStartVerified)
+    }
+
+    func testLegacyStartWithoutVerifiedFlagIsUnverified() throws {
+        let raw = legacyRawState(startVerified: nil)
+
+        let state = try XCTUnwrap(SibionicsStateDecoder.decodeLegacy(raw))
+
+        XCTAssertEqual(state.sessionStart, sessionStart)
+        XCTAssertFalse(state.sessionStartVerified)
+    }
+
+    func testFreshStateStartIsUnverifiedByDefault() {
+        let state = SibionicsState(identity: identity(), sensitivity: 1.27)
+
+        XCTAssertNil(state.sessionStart)
+        XCTAssertFalse(state.sessionStartVerified)
     }
 
     func testLegacyProtocolAndVariantMapByValue() throws {

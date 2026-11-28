@@ -18,6 +18,10 @@ public struct SibionicsState: Codable, Equatable {
     public var sensitivity: Float
     public var address: [UInt8]?
     public var sessionStart: Date?
+    /// Whether `sessionStart` came from the sensor rather than a `Date()`
+    /// placeholder the old driver had to guess at pairing. Consumers must not
+    /// derive a reset deadline or lifetime progress from an unverified start.
+    public var sessionStartVerified: Bool
     public var lastIndex: Int?
     public var lastGlucoseMgdl: Float?
     public var journalFile: String
@@ -38,6 +42,7 @@ public struct SibionicsState: Codable, Equatable {
         sensitivity: Float,
         address: [UInt8]? = nil,
         sessionStart: Date? = nil,
+        sessionStartVerified: Bool = false,
         lastIndex: Int? = nil,
         lastGlucoseMgdl: Float? = nil,
         journalFile: String? = nil,
@@ -53,6 +58,7 @@ public struct SibionicsState: Codable, Equatable {
         self.sensitivity = sensitivity
         self.address = address
         self.sessionStart = sessionStart
+        self.sessionStartVerified = sessionStartVerified
         self.lastIndex = lastIndex
         self.lastGlucoseMgdl = lastGlucoseMgdl
         self.journalFile = journalFile ?? Self.journalFile(forSerial: identity.serial)
@@ -220,6 +226,7 @@ public enum SibionicsStateDecoder {
             ),
             address: address,
             sessionStart: raw["sensorStartDate"] as? Date,
+            sessionStartVerified: (raw["sensorStartDateVerified"] as? Bool) ?? false,
             lastIndex: lastIndex,
             lastGlucoseMgdl: lastGlucose
         )
