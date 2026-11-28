@@ -101,10 +101,10 @@ final class SibionicsDecoderTests: XCTestCase {
     // MARK: - Current readings
 
     /// One captured frame: index, raw mmol, temperature and impedance exactly.
-    func testCurrentReadingDecodesIndexRawTemperature() {
-        let readings = SibionicsDecoder.readings(
+    func testCurrentReadingDecodesIndexRawTemperature() throws {
+        let readings = try XCTUnwrap(SibionicsDecoder.readings(
             from: capturedV120(), variant: .sibionics2, history: false
-        )
+        ))
 
         XCTAssertEqual(readings.count, 16)
         let first = readings[0]
@@ -118,7 +118,7 @@ final class SibionicsDecoderTests: XCTestCase {
     /// The public input is the notification ciphertext. Handing the decoder the
     /// length-prefixed plaintext must not produce readings; only the RC4 first
     /// step turns the capture into a parseable frame.
-    func testEncryptedV120FrameIsDecryptedBeforeParsing() {
+    func testEncryptedV120FrameIsDecryptedBeforeParsing() throws {
         let plaintext = v120Plaintext(
             baseIndex: 42,
             baseEventTime: 1_700_000_100,
@@ -126,30 +126,31 @@ final class SibionicsDecoderTests: XCTestCase {
         )
         let encrypted = SibionicsKeys.encrypt(plaintext)
 
-        let decoded = SibionicsDecoder.readings(
+        let decoded = try XCTUnwrap(SibionicsDecoder.readings(
             from: encrypted, variant: .eu, history: false
-        )
+        ))
         XCTAssertEqual(decoded.count, 1)
         XCTAssertEqual(decoded[0].index, 42)
         XCTAssertEqual(decoded[0].rawMmol, 8.8, accuracy: 0.001)
 
-        XCTAssertEqual(
+        XCTAssertNil(
             SibionicsDecoder.readings(from: plaintext, variant: .eu, history: false),
-            [],
             "plaintext must not be parsed as if it were ciphertext"
         )
     }
 
     /// V120 entries are little-endian: reading the same bytes big-endian would
     /// swap index 258 for 513, temperature 366 for 47481, glucose 85 for 21760.
-    func testV120EntriesUseLittleEndian() {
+    func testV120EntriesUseLittleEndian() throws {
         let frame = encryptedV120(
             baseIndex: 258,
             baseEventTime: 0x1122_3344,
             entries: [(temp: 366, impedance: 700, glucose: 85, flags: 0)]
         )
 
-        let readings = SibionicsDecoder.readings(from: frame, variant: .gs3, history: false)
+        let readings = try XCTUnwrap(
+            SibionicsDecoder.readings(from: frame, variant: .gs3, history: false)
+        )
         XCTAssertEqual(readings.count, 1)
         XCTAssertEqual(readings[0].index, 258)
         XCTAssertEqual(readings[0].temperatureC, 36.6, accuracy: 0.01)
@@ -160,7 +161,7 @@ final class SibionicsDecoderTests: XCTestCase {
 
     /// Chinese entries are big-endian: little-endian parsing would read index
     /// 258 as 513, temperature 360 as 47616 and glucose 72 as 18432.
-    func testChineseEntriesUseBigEndian14ByteLayout() {
+    func testChineseEntriesUseBigEndian14ByteLayout() throws {
         let frame = chineseFrame(entries: [
             (
                 index: 258, temp: 360, impedance: 500, glucose: 72,
@@ -168,7 +169,9 @@ final class SibionicsDecoderTests: XCTestCase {
             )
         ])
 
-        let readings = SibionicsDecoder.readings(from: frame, variant: .chinese, history: false)
+        let readings = try XCTUnwrap(
+            SibionicsDecoder.readings(from: frame, variant: .chinese, history: false)
+        )
         XCTAssertEqual(readings.count, 1)
         XCTAssertEqual(readings[0].index, 258)
         XCTAssertEqual(readings[0].temperatureC, 36.0, accuracy: 0.01)
@@ -181,7 +184,7 @@ final class SibionicsDecoderTests: XCTestCase {
 
     /// A history page is delivered as a page, not as one current sample: every
     /// entry survives, in ascending index order, with the frame's own times.
-    func testHistoryPageYieldsAscendingIndexes() {
+    func testHistoryPageYieldsAscendingIndexes() throws {
         let baseEventTime: UInt32 = 1_690_000_000
         let frame = encryptedV120(
             baseIndex: 100,
@@ -193,7 +196,9 @@ final class SibionicsDecoderTests: XCTestCase {
             ]
         )
 
-        let readings = SibionicsDecoder.readings(from: frame, variant: .eu, history: true)
+        let readings = try XCTUnwrap(
+            SibionicsDecoder.readings(from: frame, variant: .eu, history: true)
+        )
         XCTAssertEqual(readings.count, 3)
         XCTAssertEqual(readings.map(\.index), [100, 101, 102])
         XCTAssertEqual(readings.map(\.rawMmol), [7.0, 7.1, 7.2])
@@ -207,7 +212,7 @@ final class SibionicsDecoderTests: XCTestCase {
 
     /// Pages are not guaranteed to arrive index-ordered; history decoding
     /// restores ascending order. A live frame keeps its wire order.
-    func testHistoryFramesDecodeInAscendingIndexOrder() {
+    func testHistoryFramesDecodeInAscendingIndexOrder() throws {
         func entry(_ index: UInt16, _ glucose: UInt16) -> (
             index: UInt16, temp: UInt16, impedance: UInt16, glucose: UInt16,
             status: UInt16, numUnreceived: UInt16, addtime: UInt16
@@ -221,17 +226,21 @@ final class SibionicsDecoderTests: XCTestCase {
             entry(203, 75), entry(202, 73), entry(201, 71),
         ])
 
-        let history = SibionicsDecoder.readings(from: frame, variant: .chinese, history: true)
+        let history = try XCTUnwrap(
+            SibionicsDecoder.readings(from: frame, variant: .chinese, history: true)
+        )
         XCTAssertEqual(history.map(\.index), [201, 202, 203])
         XCTAssertEqual(history.map(\.rawMmol), [7.1, 7.3, 7.5])
 
-        let live = SibionicsDecoder.readings(from: frame, variant: .chinese, history: false)
+        let live = try XCTUnwrap(
+            SibionicsDecoder.readings(from: frame, variant: .chinese, history: false)
+        )
         XCTAssertEqual(live.map(\.index), [203, 202, 201], "live frames keep wire order")
     }
 
     /// Three entries of `iglucco/Tests/sibionics_ground_truth.json` (indexes
     /// 4, 5, 6). The cadence flag is `index % 5 == 0`.
-    func testCadenceFlagMatchesGroundTruth() {
+    func testCadenceFlagMatchesGroundTruth() throws {
         let frame = encryptedV120(
             baseIndex: 4,
             entries: [
@@ -241,7 +250,9 @@ final class SibionicsDecoderTests: XCTestCase {
             ]
         )
 
-        let readings = SibionicsDecoder.readings(from: frame, variant: .sibionics2, history: false)
+        let readings = try XCTUnwrap(
+            SibionicsDecoder.readings(from: frame, variant: .sibionics2, history: false)
+        )
         XCTAssertEqual(readings.map(\.index), [4, 5, 6])
         XCTAssertEqual(readings.map(\.rawMmol), [6.2, 6.2, 6.2])
         XCTAssertEqual(readings.map(\.temperatureC), [29.9, 29.9, 30.0])
@@ -261,9 +272,49 @@ final class SibionicsDecoderTests: XCTestCase {
         plaintext.append(0xAA)
         let encrypted = SibionicsKeys.encrypt(plaintext)
 
-        XCTAssertEqual(
-            SibionicsDecoder.readings(from: encrypted, variant: .eu, history: false),
-            []
+        XCTAssertNil(
+            SibionicsDecoder.readings(from: encrypted, variant: .eu, history: false)
+        )
+    }
+
+    /// A count-0 data frame is a page with nothing new, not a malformed frame.
+    func testEmptyPageReturnsEmptyArray() throws {
+        let v120 = try XCTUnwrap(
+            SibionicsDecoder.readings(
+                from: encryptedV120(baseIndex: 0, entries: []), variant: .eu, history: true
+            )
+        )
+        XCTAssertEqual(v120, [])
+
+        let chinese = try XCTUnwrap(
+            SibionicsDecoder.readings(
+                from: chineseFrame(entries: []), variant: .chinese, history: false
+            )
+        )
+        XCTAssertEqual(chinese, [])
+    }
+
+    /// A frame with a bad prefix, length or count is rejected as `nil`, so the
+    /// transport can log it instead of silently reading "no new data".
+    func testMalformedFrameReturnsNil() {
+        var plaintext = v120Plaintext(
+            baseIndex: 10,
+            entries: [(temp: 350, impedance: 600, glucose: 70, flags: 0)]
+        )
+        plaintext[2] = 2
+        let checksumIndex = Int(plaintext[0])
+        plaintext[checksumIndex] = SibionicsKeys.checksum(
+            Array(plaintext[0 ..< checksumIndex])
+        )
+
+        XCTAssertNil(
+            SibionicsDecoder.readings(
+                from: SibionicsKeys.encrypt(plaintext), variant: .eu, history: false
+            )
+        )
+
+        XCTAssertNil(
+            SibionicsDecoder.readings(from: [], variant: .eu, history: false)
         )
     }
 
@@ -273,11 +324,10 @@ final class SibionicsDecoderTests: XCTestCase {
         var tooLong = [UInt8](repeating: 0, count: 18)
         tooLong[0] = 0xF0
         tooLong[1] = 0x08
-        XCTAssertEqual(
+        XCTAssertNil(
             SibionicsDecoder.readings(
                 from: SibionicsKeys.encrypt(tooLong), variant: .eu, history: false
-            ),
-            []
+            )
         )
 
         var countTooLarge = v120Plaintext(
@@ -289,11 +339,10 @@ final class SibionicsDecoderTests: XCTestCase {
         countTooLarge[checksumIndex] = SibionicsKeys.checksum(
             Array(countTooLarge[0 ..< checksumIndex])
         )
-        XCTAssertEqual(
+        XCTAssertNil(
             SibionicsDecoder.readings(
                 from: SibionicsKeys.encrypt(countTooLarge), variant: .eu, history: false
-            ),
-            []
+            )
         )
     }
 
@@ -303,11 +352,10 @@ final class SibionicsDecoderTests: XCTestCase {
             entries: [(temp: 350, impedance: 600, glucose: 70, flags: 0)]
         )
         plaintext[plaintext.count - 1] ^= 0xFF
-        XCTAssertEqual(
+        XCTAssertNil(
             SibionicsDecoder.readings(
                 from: SibionicsKeys.encrypt(plaintext), variant: .eu, history: false
-            ),
-            []
+            )
         )
     }
 }
