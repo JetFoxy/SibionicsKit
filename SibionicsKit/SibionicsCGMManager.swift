@@ -268,12 +268,17 @@ public final class SibionicsCGMManager: CGMManager {
         )
 
         lock.lock()
-        // A journal with a hole, or a cursor ahead of the journal, means the
-        // saved pipeline state no longer matches the stored series. Rebuild it
-        // from the first minute before any live value may be published.
+        // A journal with a hole, a cursor ahead of the journal, or a journal
+        // ahead of the saved cursor means the saved pipeline state no longer
+        // matches the stored series. Rebuild it from the first minute before
+        // any live value may be published.
         let journalHasGap = !journalSamples.isEmpty && !self.journal.hasContiguousBeginning()
-        let journalBehindCursor = (restoredState.lastIndex ?? 0) - 1 > (journalSamples.last?.index ?? 0)
-        if journalHasGap || (journalBehindCursor && !journalSamples.isEmpty) {
+        let cursorFrontier = (restoredState.lastIndex ?? 0) - 1
+        let journalLast = journalSamples.last?.index ?? 0
+        let journalBehindCursor = !journalSamples.isEmpty && cursorFrontier > journalLast
+        let journalAheadOfCursor = !journalSamples.isEmpty
+            && (restoredState.lastIndex == nil || journalLast > cursorFrontier)
+        if journalHasGap || journalBehindCursor || journalAheadOfCursor {
             beginHistoryReplay(clearJournal: false, reason: "launch gap")
             persistReplayProgress()
             requestNextReplayPage()

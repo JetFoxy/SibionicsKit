@@ -537,6 +537,57 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         XCTAssertEqual(fetch(manager).count, 0)
     }
 
+    func testLaunchRebuildsPipelineWhenJournalIsAheadOfState() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let identity = identity()
+        let state = SibionicsState(
+            identity: identity,
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true
+        )
+        let directory = newJournalDirectory()
+
+        // The first run writes the journal but its lastIndex is never persisted
+        // (the state passed to the relaunched manager is the original value).
+        let firstTransport = FakeTransport()
+        let first = SibionicsCGMManager(
+            state: state,
+            transport: firstTransport,
+            journalDirectory: directory,
+            now: { clock.date }
+        )
+        driveToStreaming(firstTransport)
+        emitPages(firstTransport, from: 1, through: 6, sessionStart: start)
+        XCTAssertEqual(first.journalSampleCount, 6)
+
+        let transport = FakeTransport()
+        let relaunched = SibionicsCGMManager(
+            state: state,
+            transport: transport,
+            journalDirectory: directory,
+            now: { clock.date }
+        )
+        driveToStreaming(transport)
+
+        // The restored pipeline snapshot does not cover the journal, so the
+        // launch re-feeds from minute one and publishes nothing.
+        XCTAssertTrue(relaunched.isReplayingHistory)
+        XCTAssertEqual(fetch(relaunched).count, 0)
+
+        // A live continuation ends the replay and publishes its new minutes.
+        emitPages(
+            transport,
+            from: 7,
+            through: 11,
+            sessionStart: clock.date.addingTimeInterval(-10 * 60)
+        )
+        XCTAssertFalse(relaunched.isReplayingHistory)
+        XCTAssertGreaterThan(fetch(relaunched).count, 0)
+    }
+
     // MARK: - Upgrade path
 
     func testUpgradeReplayStartsFromIndexOneAndIsSafeToCallTwice() {
