@@ -44,10 +44,13 @@ package that builds on macOS:
 cd SibionicsCore && swift test
 ```
 
-The iOS targets are generated from `project.yml` with XcodeGen:
+The iOS targets are generated from `project.yml` with XcodeGen. Use the wrapper script, not
+bare `xcodegen`: XcodeGen cannot express the plugin's `.loopplugin` product reference, and the
+script fixes it after generation (bare `xcodegen generate` leaves the plugin referenced as a
+`.framework`).
 
 ```bash
-xcodegen generate
+Scripts/generate-project.sh
 ```
 
 To build and test outside a Loop app, open `SibionicsKit.xcworkspace`. It references this

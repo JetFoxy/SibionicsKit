@@ -31,9 +31,10 @@ final class SibionicsPluginTests: XCTestCase {
             SibionicsCGMManager.pluginIdentifier,
             "the host matches the stored manager identifier from this key"
         )
-        XCTAssertFalse(
-            (info[LoopPluginBundleKey.cgmManagerDisplayName.rawValue] as? String ?? "").isEmpty,
-            "the host shows the display name in its CGM picker"
+        XCTAssertEqual(
+            info[LoopPluginBundleKey.cgmManagerDisplayName.rawValue] as? String,
+            SibionicsCGMManager.localizedTitle,
+            "the host shows this name next to the manager's own title"
         )
         XCTAssertFalse(
             (info["NSPrincipalClass"] as? String ?? "").isEmpty,

@@ -61,6 +61,7 @@ targets:
   SibionicsKitPlugin:
     type: framework
     platform: iOS
+    scheme: {}
     sources:
       - path: SibionicsKitPlugin
     settings:
