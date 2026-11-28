@@ -10,17 +10,13 @@ import SibionicsCore
 /// waits for on its own clock, and hands back through `tick()`.
 ///
 /// It never decodes a glucose page. Notifications are classified only as far as
-/// the handshake (`authRequired`, `handshake`, `echo`, `data`); decoded readings
-/// are handed back by the caller through `handleReadings`.
+/// the handshake (`authRequired`, `handshake`, `echo`, `data(family)`); decoded
+/// readings are handed back by the caller through `handleReadings`.
 ///
 /// Sequencing ported from `SibionicsBleManager.kt`: probe, authenticate,
 /// activate, time sync, data request, stream, restart-driven history. The
 /// Android GATT plumbing, notification dispatcher and UI signals are not.
 public final class SibionicsConnectionSession {
-    private enum ProtocolMode: Equatable {
-        case unknown, chinese, v120
-    }
-
     public let identity: SibionicsIdentity
     private let now: () -> Date
 
@@ -32,9 +28,16 @@ public final class SibionicsConnectionSession {
     /// accepted reading).
     public private(set) var lastIndex: Int = 0
 
-    /// The single window currently in flight, if any. At most one is armed: the
-    /// protocol is sequential, so only the current step can time out.
-    public private(set) var deadline: SibionicsSessionDeadline?
+    /// Armed windows, earliest first. More than one can be in flight: an
+    /// accepted auth arms both the step timeout and the longer no-stream
+    /// evidence window, and both must be observable.
+    public private(set) var deadlines: [SibionicsSessionDeadline] = []
+
+    /// The earliest armed window, if any.
+    public var deadline: SibionicsSessionDeadline? { deadlines.first }
+
+    /// The next instant `tick()` has work, if any.
+    public var nextDeadline: Date? { deadline?.date }
 
     /// Delay the caller should wait before the next connect attempt. Non-nil
     /// only after a disconnect, and nil for terminal states.
@@ -44,21 +47,48 @@ public final class SibionicsConnectionSession {
     /// when it is unusable.
     public private(set) var resolvedAddress: [UInt8]?
 
-    public var nextDeadline: Date? { deadline?.date }
+    /// The protocol family this sensor speaks. Seeded from persisted state by
+    /// Task 17, then confirmed by traffic. Never revised by the AA55 framing
+    /// alone, and never used to change the setup-time variant.
+    public private(set) var protocolMode: SibionicsProtocolMode
 
     private var terminal = false
+    private var centralOn = true
     private var servicesReady = false
     private var protocolStarted = false
-    private var confirmedMode: ProtocolMode = .unknown
     private var keyGroups: [SibionicsVariant]
     private var keyGroupIndex = 0
+    private var rotateKeyOnNextConnection = false
     private var backoff = SibionicsReconnectBackoff()
     private var sessionStart: Date?
     private var lastSeen: Date?
     private var restoringHistory = false
+    private var requestedData = false
+    private var authAccepted = false
+    private var awaitingAuthAccept = false
+    private var noDataAuthAccepts = 0
+    private var pendingDisconnect = false
 
-    public init(identity: SibionicsIdentity, now: @escaping () -> Date) {
+    /// Three accepted-auth connections that never delivered a data frame are the
+    /// wrong-variant evidence when the sensor drops the link before the 30 s
+    /// window can expire (Kotlin's wrong key drops about 30 s after the ACK).
+    private static let maximumAuthAcceptsWithoutData = 3
+
+    /// - Parameters:
+    ///   - protocolMode: the mode restored from the caller's state. A seeded
+    ///     `.chinese` sensor skips the five-second probe and asks for data
+    ///     straight away.
+    ///   - sessionStart: the tracked session start restored from the caller's
+    ///     state, so restart detection does not have to re-learn it.
+    public init(
+        identity: SibionicsIdentity,
+        protocolMode: SibionicsProtocolMode = .unknown,
+        sessionStart: Date? = nil,
+        now: @escaping () -> Date
+    ) {
         self.identity = identity
+        self.protocolMode = protocolMode
+        self.sessionStart = sessionStart
         self.now = now
         self.keyGroups = Self.keyGroups(for: identity.variant)
     }
@@ -69,19 +99,25 @@ public final class SibionicsConnectionSession {
     }
 
     /// Leave a terminal or failed state after the caller handled it. Keeps the
-    /// cursor and session identity; clears per-connection and backoff state.
+    /// cursor, session identity and protocol mode; clears per-connection and
+    /// backoff state.
     public func reset() {
         terminal = false
         status = .idle
-        deadline = nil
+        deadlines = []
         reconnectDelay = nil
         servicesReady = false
         protocolStarted = false
-        confirmedMode = .unknown
         keyGroupIndex = 0
+        rotateKeyOnNextConnection = false
         backoff.reset()
         resolvedAddress = nil
         restoringHistory = false
+        requestedData = false
+        authAccepted = false
+        awaitingAuthAccept = false
+        noDataAuthAccepts = 0
+        pendingDisconnect = false
     }
 
     // MARK: - Events
@@ -117,8 +153,25 @@ public final class SibionicsConnectionSession {
             return []
         }
 
-        clearNoStreamDeadline()
+        clear(.noStream)
+        clear(.handshakeStep)
         backoff.reset()
+        noDataAuthAccepts = 0
+
+        // A replay is already under way: any live index below the old cursor is
+        // the restarted session, not new evidence. Asking for history again
+        // would restart the transfer the caller is already serving.
+        if restoringHistory {
+            updateLastSeen(readings)
+            advanceCursor(readings)
+            guard live else {
+                arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+                return []
+            }
+            restoringHistory = false
+            clear(.restoreHistory)
+            return transition(.streaming).map { [$0] } ?? []
+        }
 
         let samples = readings.map {
             SibionicsSessionPolicy.Sample(
@@ -133,13 +186,14 @@ public final class SibionicsConnectionSession {
             knownStart: sessionStart,
             lastSeen: lastSeen,
             previousNextIndex: lastIndex,
-            isRehydrating: false,
+            isRehydrating: restoringHistory,
             now: now()
         ) {
             sessionStart = newStart
             lastIndex = 0
             restoringHistory = true
             updateLastSeen(readings)
+            arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
             var actions: [SibionicsSessionAction] = [.requestHistory(from: 0)]
             if let published = transition(.restoringHistory) {
                 actions.append(published)
@@ -154,40 +208,53 @@ public final class SibionicsConnectionSession {
             )
         }
         updateLastSeen(readings)
-        if let maximum = readings.map(\.index).max(), maximum >= 0 {
-            lastIndex = max(lastIndex, maximum + 1)
-        }
-
-        if restoringHistory {
-            guard live else { return [] }
-            restoringHistory = false
-            return transition(.streaming).map { [$0] } ?? []
-        }
+        advanceCursor(readings)
         return transition(.streaming).map { [$0] } ?? []
     }
 
-    /// Evaluate the armed window against the injected clock. Call when
-    /// `deadline.date` has passed (or periodically); returns no actions while a
-    /// window is still in the future.
+    /// Evaluate armed windows against the injected clock. Call when
+    /// `nextDeadline` has passed (or periodically); returns no actions while
+    /// every window is still in the future.
     public func tick() -> [SibionicsSessionAction] {
-        guard let expired = deadline, now() >= expired.date else { return [] }
-        deadline = nil
+        let current = now()
+        let expired = deadlines.filter { $0.date <= current }
+        guard !expired.isEmpty else { return [] }
 
-        switch expired.kind {
+        // The no-stream evidence outranks every step window: a late tick must
+        // not turn a wrong variant into one more auth retry.
+        if expired.contains(where: { $0.kind == .noStream }) {
+            deadlines = []
+            return declareWrongVariant()
+        }
+        if expired.contains(where: { $0.kind == .restoreHistory }) {
+            deadlines = []
+            restoringHistory = false
+            return failConnection("History restore timed out")
+        }
+
+        let next = expired.min { $0.date < $1.date }!
+        clear(next.kind)
+
+        switch next.kind {
         case .setup:
             return failConnection("Connection setup timed out")
         case .chineseProbe:
-            guard let address = resolvedAddress else { return addressUnavailable() }
-            confirmedMode = .v120
+            protocolMode = .v120
             keyGroupIndex = 0
+            guard let address = resolvedAddress else { return addressUnavailable() }
             return beginAuthentication(address: address)
         case .authentication:
             return rotateKeyGroup()
-        case .noStream:
-            return declareWrongVariant()
+        case .handshakeStep:
+            guard let address = resolvedAddress else { return addressUnavailable() }
+            requestedData = false
+            authAccepted = false
+            return beginAuthentication(address: address)
         case .dataRequest:
             return requestChinesePage()
         case .reconnect:
+            return []
+        case .noStream, .restoreHistory:
             return []
         }
     }
@@ -195,23 +262,42 @@ public final class SibionicsConnectionSession {
     // MARK: - Link lifecycle
 
     private func handleCentralState(_ on: Bool) -> [SibionicsSessionAction] {
+        centralOn = on
         guard on else {
-            deadline = nil
+            deadlines = []
             reconnectDelay = nil
-            guard !terminal else { return [] }
-            return transition(.idle).map { [$0] } ?? []
+            pendingDisconnect = false
+            requestedData = false
+            authAccepted = false
+            awaitingAuthAccept = false
+            restoringHistory = false
+            servicesReady = false
+            protocolStarted = false
+            noDataAuthAccepts = 0
+            guard !terminal, status != .idle else { return [] }
+            status = .idle
+            return [.publishStatus(.idle)]
         }
-        guard !terminal, status == .idle else { return [] }
+        guard !terminal else { return [] }
         return transition(.scanning).map { [$0] } ?? []
     }
 
     private func handleConnected() -> [SibionicsSessionAction] {
         guard !terminal else { return [] }
-        deadline = nil
+        deadlines = []
         reconnectDelay = nil
+        pendingDisconnect = false
         servicesReady = false
         protocolStarted = false
-        keyGroupIndex = 0
+        requestedData = false
+        authAccepted = false
+        awaitingAuthAccept = false
+        if !rotateKeyOnNextConnection {
+            keyGroupIndex = 0
+        }
+        // A replay keeps its own status until the first live reading: the link
+        // dropping in the middle of a history transfer is not the end of it.
+        guard !restoringHistory else { return [] }
         status = .connecting
         return [.publishStatus(.connecting)]
     }
@@ -220,15 +306,15 @@ public final class SibionicsConnectionSession {
         guard !terminal, !servicesReady else { return [] }
         servicesReady = true
 
-        var actions: [SibionicsSessionAction] = [
+        let actions: [SibionicsSessionAction] = [
             .resolveAddress,
             .enableNotify(SibionicsTransportCharacteristic.notifyFF31),
         ]
         arm(.setup, after: SibionicsSessionTiming.gattSetupWindow)
 
-        if let address = resolvedAddress {
-            actions.append(contentsOf: startProtocol(address: address))
-        }
+        // The address is resolved and validated on every connection, so a
+        // cached value can never hide a short or zero address (R39). The
+        // protocol starts from `.addressResolved`.
         return actions
     }
 
@@ -242,26 +328,67 @@ public final class SibionicsConnectionSession {
     }
 
     private func handleDisconnected() -> [SibionicsSessionAction] {
-        deadline = nil
         guard !terminal else {
             reconnectDelay = nil
             return []
         }
 
+        // `failConnection`, `addressUnavailable` and `declareWrongVariant` already
+        // asked for this disconnect. The status, the reconnect delay and the
+        // armed reconnect window are the ones they published; consuming a second
+        // backoff step here doubled the first retry and erased `.failed`.
+        if pendingDisconnect {
+            pendingDisconnect = false
+            return []
+        }
+
+        // `.failed` survives until `.connected`; a duplicate delegate callback
+        // must not overwrite it or consume another backoff step.
+        if case .failed = status {
+            return []
+        }
+
+        guard centralOn else {
+            deadlines = []
+            reconnectDelay = nil
+            servicesReady = false
+            protocolStarted = false
+            requestedData = false
+            authAccepted = false
+            awaitingAuthAccept = false
+            restoringHistory = false
+            status = .idle
+            return []
+        }
+
+        let acceptedWithoutData = isArmed(.noStream)
+        deadlines = []
         servicesReady = false
         protocolStarted = false
-        keyGroupIndex = 0
-        restoringHistory = false
+        requestedData = false
+        authAccepted = false
+        awaitingAuthAccept = false
+
+        if acceptedWithoutData && !restoringHistory {
+            noDataAuthAccepts += 1
+            if noDataAuthAccepts >= Self.maximumAuthAcceptsWithoutData {
+                return declareWrongVariant(disconnect: false)
+            }
+            advanceKeyGroup()
+            rotateKeyOnNextConnection = true
+        } else {
+            keyGroupIndex = 0
+            rotateKeyOnNextConnection = false
+        }
 
         // A failed link is not a success: the backoff only resets once data
         // arrives. Backlog transfers reconnect quickly by nature; the caller
         // may shorten this delay for its own transfer bookkeeping.
         let delay = backoff.nextDelay()
         reconnectDelay = delay
-        deadline = SibionicsSessionDeadline(
-            kind: .reconnect,
-            date: now().addingTimeInterval(delay)
-        )
+        arm(.reconnect, after: delay)
+
+        guard !restoringHistory else { return [] }
         status = .connecting
         return [.publishStatus(.connecting)]
     }
@@ -270,9 +397,9 @@ public final class SibionicsConnectionSession {
 
     private func startProtocol(address: [UInt8]) -> [SibionicsSessionAction] {
         protocolStarted = true
-        deadline = nil
+        clear(.setup)
 
-        switch confirmedMode {
+        switch protocolMode {
         case .chinese:
             var actions = publishRequestChinesePage(
                 address: address,
@@ -283,7 +410,9 @@ public final class SibionicsConnectionSession {
             }
             return actions
         case .v120:
-            keyGroupIndex = 0
+            if !rotateKeyOnNextConnection {
+                keyGroupIndex = 0
+            }
             return beginAuthentication(address: address)
         case .unknown:
             guard identity.variant.prefersChineseProbe else {
@@ -305,7 +434,15 @@ public final class SibionicsConnectionSession {
     }
 
     private func beginAuthentication(address: [UInt8]) -> [SibionicsSessionAction] {
-        deadline = nil
+        clear(.authentication)
+        clear(.handshakeStep)
+        clear(.chineseProbe)
+        clear(.dataRequest)
+        authAccepted = false
+        awaitingAuthAccept = true
+        requestedData = false
+        rotateKeyOnNextConnection = false
+
         let variant = keyGroups[min(keyGroupIndex, keyGroups.count - 1)]
         let packet = SibionicsHandshake.auth(
             address: address,
@@ -332,6 +469,10 @@ public final class SibionicsConnectionSession {
         return beginAuthentication(address: address)
     }
 
+    private func advanceKeyGroup() {
+        keyGroupIndex = (keyGroupIndex + 1) % keyGroups.count
+    }
+
     private func handleNotification(tag: UInt8, data: Data) -> [SibionicsSessionAction] {
         guard !terminal, tag == SibionicsTransportCharacteristic.notifyFF31 else { return [] }
 
@@ -339,24 +480,22 @@ public final class SibionicsConnectionSession {
         case .authRequired:
             guard status == .syncing || status == .authenticating else { return [] }
             guard let address = resolvedAddress else { return addressUnavailable() }
-            confirmedMode = .v120
+            protocolMode = .v120
             keyGroupIndex = 0
             return beginAuthentication(address: address)
 
         case .echo:
-            guard status == .syncing, confirmedMode == .unknown || confirmedMode == .chinese else {
-                return []
-            }
-            confirmedMode = .chinese
-            deadline = nil
+            guard status == .syncing, !authAccepted else { return [] }
+            protocolMode = .chinese
+            clear(.chineseProbe)
             arm(.dataRequest, after: SibionicsSessionTiming.chineseDataWindow)
             return []
 
         case let .handshake(opcode):
             return handleHandshake(opcode)
 
-        case .data:
-            return handleDataFrame()
+        case let .data(family):
+            return handleDataFrame(family)
 
         case .unrecognized:
             return []
@@ -366,10 +505,18 @@ public final class SibionicsConnectionSession {
     private func handleHandshake(_ opcode: UInt8) -> [SibionicsSessionAction] {
         switch opcode {
         case 0x01:
-            guard status == .authenticating else { return [] }
-            confirmedMode = .v120
-            deadline = nil
-            arm(.noStream, after: SibionicsSessionTiming.noStreamWindow)
+            guard awaitingAuthAccept else { return [] }
+            awaitingAuthAccept = false
+            protocolMode = .v120
+            authAccepted = true
+            requestedData = false
+            clear(.authentication)
+            clear(.handshakeStep)
+            clear(.chineseProbe)
+            arm(.handshakeStep, after: SibionicsSessionTiming.handshakeStepWindow)
+            if !isArmed(.noStream) {
+                arm(.noStream, after: SibionicsSessionTiming.noStreamWindow)
+            }
 
             let packet = SibionicsHandshake.activation(unixSeconds: unixSeconds())
             var actions: [SibionicsSessionAction] = [
@@ -381,17 +528,27 @@ public final class SibionicsConnectionSession {
             return actions
 
         case 0x07:
-            guard status == .syncing else { return [] }
+            guard authAccepted, status != .streaming else { return [] }
+            arm(.handshakeStep, after: SibionicsSessionTiming.handshakeStepWindow)
             let packet = SibionicsHandshake.timeSync(unixSeconds: unixSeconds())
             return [.write(SibionicsTransportCharacteristic.writeFF32, Data(packet))]
 
         case 0x03:
-            guard status == .syncing || status == .authenticating else { return [] }
+            // `authAccepted` rather than the visible status: a reconnect during a
+            // history replay keeps `.restoringHistory` visible while the V120
+            // handshake still runs underneath.
+            guard authAccepted, status != .streaming else { return [] }
+            // The sensor repeats DATA_REQUESTED when our write never arrived;
+            // answering every repeat is the 51-requests-in-3.7 s storm.
+            guard !requestedData else { return [] }
+            requestedData = true
+            arm(.handshakeStep, after: SibionicsSessionTiming.handshakeStepWindow)
             let packet = SibionicsHandshake.dataRequest(lastIndex: lastIndex)
             return [.write(SibionicsTransportCharacteristic.writeFF32, Data(packet))]
 
         case 0x08:
-            guard status == .syncing || status == .authenticating else { return [] }
+            guard authAccepted, status != .streaming else { return [] }
+            clear(.handshakeStep)
             return transition(.streaming).map { [$0] } ?? []
 
         default:
@@ -399,23 +556,37 @@ public final class SibionicsConnectionSession {
         }
     }
 
-    private func handleDataFrame() -> [SibionicsSessionAction] {
+    private func handleDataFrame(_ family: SibionicsFrameFamily) -> [SibionicsSessionAction] {
         guard status == .syncing || status == .authenticating
             || status == .streaming || status == .restoringHistory
         else { return [] }
 
-        clearNoStreamDeadline()
-        backoff.reset()
-
-        if confirmedMode == .chinese {
+        switch family {
+        case .chinese:
+            // A page can answer the probe before any echo does. It is stronger
+            // evidence than the probe timeout, which must not fire mid-stream.
+            protocolMode = .chinese
+            clear(.chineseProbe)
+            clear(.dataRequest)
             arm(.dataRequest, after: SibionicsSessionTiming.chinesePollInterval)
+        case .v120:
+            protocolMode = .v120
         }
-        guard !restoringHistory else { return [] }
+
+        clear(.noStream)
+        clear(.handshakeStep)
+        backoff.reset()
+        noDataAuthAccepts = 0
+
+        if restoringHistory {
+            arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+            return []
+        }
         return transition(.streaming).map { [$0] } ?? []
     }
 
     private func requestChinesePage() -> [SibionicsSessionAction] {
-        guard let address = resolvedAddress, confirmedMode == .chinese else { return [] }
+        guard let address = resolvedAddress, protocolMode == .chinese else { return [] }
         let wait = status == .streaming
             ? SibionicsSessionTiming.chinesePollInterval
             : SibionicsSessionTiming.chineseDataWindow
@@ -434,30 +605,39 @@ public final class SibionicsConnectionSession {
     // MARK: - Terminal and failure states
 
     private func addressUnavailable() -> [SibionicsSessionAction] {
-        deadline = nil
+        deadlines = []
         reconnectDelay = nil
         terminal = true
         protocolStarted = false
         resolvedAddress = nil
+        restoringHistory = false
+        authAccepted = false
+        awaitingAuthAccept = false
         status = .addressUnavailable
         return [.publishStatus(.addressUnavailable), .disconnect]
     }
 
-    private func declareWrongVariant() -> [SibionicsSessionAction] {
-        deadline = nil
+    private func declareWrongVariant(disconnect: Bool = true) -> [SibionicsSessionAction] {
+        deadlines = []
         reconnectDelay = nil
         terminal = true
+        restoringHistory = false
         status = .wrongVariant
-        return [.publishStatus(.wrongVariant), .disconnect]
+        return disconnect
+            ? [.publishStatus(.wrongVariant), .disconnect]
+            : [.publishStatus(.wrongVariant)]
     }
 
     private func failConnection(_ message: String) -> [SibionicsSessionAction] {
         let delay = backoff.nextDelay()
         reconnectDelay = delay
-        deadline = SibionicsSessionDeadline(
-            kind: .reconnect,
-            date: now().addingTimeInterval(delay)
-        )
+        deadlines = []
+        pendingDisconnect = true
+        restoringHistory = false
+        requestedData = false
+        authAccepted = false
+        awaitingAuthAccept = false
+        arm(.reconnect, after: delay)
         status = .failed(message)
         return [.publishStatus(.failed(message)), .disconnect]
     }
@@ -473,16 +653,24 @@ public final class SibionicsConnectionSession {
     }
 
     private func arm(_ kind: SibionicsSessionDeadline.Kind, after interval: TimeInterval) {
-        deadline = SibionicsSessionDeadline(
-            kind: kind,
-            date: now().addingTimeInterval(interval)
+        deadlines.removeAll { $0.kind == kind }
+        deadlines.append(
+            SibionicsSessionDeadline(kind: kind, date: now().addingTimeInterval(interval))
         )
+        deadlines.sort { $0.date < $1.date }
     }
 
-    private func clearNoStreamDeadline() {
-        if deadline?.kind == .noStream {
-            deadline = nil
-        }
+    private func clear(_ kind: SibionicsSessionDeadline.Kind) {
+        deadlines.removeAll { $0.kind == kind }
+    }
+
+    private func isArmed(_ kind: SibionicsSessionDeadline.Kind) -> Bool {
+        deadlines.contains { $0.kind == kind }
+    }
+
+    private func advanceCursor(_ readings: [SibionicsReading]) {
+        guard let maximum = readings.map(\.index).max(), maximum >= 0 else { return }
+        lastIndex = max(lastIndex, maximum + 1)
     }
 
     private func updateLastSeen(_ readings: [SibionicsReading]) {
@@ -494,14 +682,29 @@ public final class SibionicsConnectionSession {
     private func transition(
         _ newStatus: SibionicsSessionStatus
     ) -> SibionicsSessionAction? {
+        // While a replay is in flight the visible status is `.restoringHistory`
+        // until a live reading arrives. Step states still change internally, but
+        // publishing them would tell the caller the replay ended.
+        if restoringHistory, newStatus != .restoringHistory, !isTerminalStatus(newStatus) {
+            return nil
+        }
         guard status != newStatus else { return nil }
         status = newStatus
         return .publishStatus(newStatus)
     }
 
+    private func isTerminalStatus(_ value: SibionicsSessionStatus) -> Bool {
+        switch value {
+        case .idle, .wrongVariant, .addressUnavailable, .failed:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// The locked variant leads; the remaining groups are tried only when its
-    /// auth gets no answer. The list is frozen for the life of the session so
-    /// rotating indices stay valid.
+    /// auth gets no answer or an accepted auth never streams. The list is frozen
+    /// for the life of the session so rotating indices stay valid.
     private static func keyGroups(for locked: SibionicsVariant) -> [SibionicsVariant] {
         var seen = Set<String>()
         return ([locked] + SibionicsVariantLock.defaultKeyOrder).filter { variant in

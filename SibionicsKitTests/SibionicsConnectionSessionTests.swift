@@ -15,6 +15,8 @@ final class SibionicsConnectionSessionTests: XCTestCase {
 
     private func makeSession(
         variant: SibionicsVariant = .eu,
+        protocolMode: SibionicsProtocolMode = .unknown,
+        sessionStart: Date? = nil,
         clock: Clock
     ) -> SibionicsConnectionSession {
         SibionicsConnectionSession(
@@ -25,6 +27,8 @@ final class SibionicsConnectionSessionTests: XCTestCase {
                 probeCode: nil,
                 variant: variant
             ),
+            protocolMode: protocolMode,
+            sessionStart: sessionStart,
             now: { clock.date }
         )
     }
@@ -39,6 +43,10 @@ final class SibionicsConnectionSessionTests: XCTestCase {
 
     private func chineseEcho() -> Data {
         Data(SibionicsFraming.aa55(command: 0x07, payload: []))
+    }
+
+    private func chineseDataFrame() -> Data {
+        Data(SibionicsFraming.aa55(command: 0x09, payload: [0x00]))
     }
 
     private func reading(index: Int, at date: Date) -> SibionicsReading {
@@ -111,6 +119,74 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         XCTAssertEqual(session.status, .streaming)
     }
 
+    func testRepeatedDataRequestedWritesOnce() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        XCTAssertEqual(session.status, .syncing)
+
+        let expected = SibionicsHandshake.dataRequest(lastIndex: 0)
+        XCTAssertEqual(
+            session.handle(.notification(notifyTag, v120Handshake(0x03))),
+            [.write(writeTag, Data(expected))]
+        )
+        XCTAssertEqual(session.handle(.notification(notifyTag, v120Handshake(0x03))), [])
+        XCTAssertEqual(session.handle(.notification(notifyTag, v120Handshake(0x03))), [])
+    }
+
+    func testHandshakeBeforeAuthAcceptIsIgnored() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        XCTAssertEqual(session.status, .authenticating)
+
+        XCTAssertEqual(session.handle(.notification(notifyTag, v120Handshake(0x03))), [])
+        XCTAssertEqual(session.handle(.notification(notifyTag, v120Handshake(0x08))), [])
+        XCTAssertEqual(session.status, .authenticating)
+
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        XCTAssertEqual(
+            session.handle(.notification(notifyTag, v120Handshake(0x03))),
+            [.write(writeTag, Data(SibionicsHandshake.dataRequest(lastIndex: 0)))]
+        )
+    }
+
+    func testHandshakeStepTimeoutReSendsAuthWithoutExtendingNoStream() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+
+        let adopted = clock.date
+        let noStream = try XCTUnwrap(
+            session.deadlines.first { $0.kind == .noStream }
+        )
+        XCTAssertEqual(noStream.date, adopted.addingTimeInterval(30))
+
+        clock.date = clock.date.addingTimeInterval(15)
+        XCTAssertEqual(
+            session.tick(),
+            [
+                .write(
+                    writeTag,
+                    Data(
+                        SibionicsHandshake.auth(
+                            address: address,
+                            sessionKey: SibionicsKeys.key(for: .eu)
+                        )
+                    )
+                ),
+                .publishStatus(.authenticating),
+            ]
+        )
+        XCTAssertEqual(session.status, .authenticating)
+        let preserved = try XCTUnwrap(
+            session.deadlines.first { $0.kind == .noStream }
+        )
+        XCTAssertEqual(preserved.date, adopted.addingTimeInterval(30))
+    }
+
     // MARK: - Wrong variant
 
     func testAckWithoutDataIsReportedAsWrongVariant() throws {
@@ -119,8 +195,13 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         openLink(session, address: address)
 
         _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
-        let acceptedAt = try XCTUnwrap(session.deadline)
-        XCTAssertEqual(acceptedAt.kind, .noStream)
+        let step = try XCTUnwrap(session.deadline)
+        XCTAssertEqual(step.kind, .handshakeStep)
+        XCTAssertEqual(step.date, clock.date.addingTimeInterval(15))
+
+        let acceptedAt = try XCTUnwrap(
+            session.deadlines.first { $0.kind == .noStream }
+        )
         XCTAssertEqual(acceptedAt.date, clock.date.addingTimeInterval(30))
 
         _ = session.handle(.notification(notifyTag, v120Handshake(0x08)))
@@ -141,6 +222,64 @@ final class SibionicsConnectionSessionTests: XCTestCase {
 
         XCTAssertEqual(session.handle(.disconnected(nil)), [])
         XCTAssertNil(session.reconnectDelay)
+        XCTAssertEqual(session.status, .wrongVariant)
+    }
+
+    func testDisconnectBeforeNoStreamWindowRotatesKey() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        XCTAssertNotNil(session.deadlines.first { $0.kind == .noStream })
+
+        XCTAssertEqual(session.handle(.disconnected(nil)), [.publishStatus(.connecting)])
+        XCTAssertEqual(session.status, .connecting)
+        XCTAssertNotEqual(session.status, .wrongVariant)
+        XCTAssertEqual(session.reconnectDelay, 2)
+
+        _ = session.handle(.connected)
+        _ = session.handle(.servicesResolved)
+        XCTAssertEqual(
+            session.handle(.addressResolved(address)),
+            [
+                .write(
+                    writeTag,
+                    Data(
+                        SibionicsHandshake.auth(
+                            address: address,
+                            sessionKey: SibionicsKeys.key(for: .hematonix)
+                        )
+                    )
+                ),
+                .publishStatus(.authenticating),
+            ]
+        )
+    }
+
+    func testThirdAuthAcceptWithoutDataEndsInWrongVariant() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+
+        for cycle in 0 ..< 3 {
+            _ = session.handle(.connected)
+            _ = session.handle(.servicesResolved)
+            _ = session.handle(.addressResolved(address))
+            _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+            XCTAssertNotNil(session.deadlines.first { $0.kind == .noStream })
+
+            let actions = session.handle(.disconnected(nil))
+            if cycle < 2 {
+                XCTAssertEqual(actions, [.publishStatus(.connecting)])
+                XCTAssertEqual(session.status, .connecting)
+                XCTAssertEqual(session.reconnectDelay, [2, 4][cycle])
+            } else {
+                XCTAssertEqual(actions, [.publishStatus(.wrongVariant)])
+                XCTAssertEqual(session.status, .wrongVariant)
+                XCTAssertNil(session.reconnectDelay)
+            }
+        }
+
+        XCTAssertEqual(session.handle(.disconnected(nil)), [])
         XCTAssertEqual(session.status, .wrongVariant)
     }
 
@@ -246,6 +385,61 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         XCTAssertEqual(session.reconnectDelay, 2)
     }
 
+    func testFailureKeepsStatusAndSingleBackoffStep() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        _ = session.handle(.connected)
+        _ = session.handle(.servicesResolved)
+
+        clock.date = clock.date.addingTimeInterval(15)
+        XCTAssertEqual(
+            session.tick(),
+            [.publishStatus(.failed("Connection setup timed out")), .disconnect]
+        )
+        XCTAssertEqual(session.status, .failed("Connection setup timed out"))
+        XCTAssertEqual(session.reconnectDelay, 2)
+        let armed = try XCTUnwrap(session.deadline)
+        XCTAssertEqual(armed.kind, .reconnect)
+        XCTAssertEqual(armed.date, clock.date.addingTimeInterval(2))
+
+        XCTAssertEqual(session.handle(.disconnected(nil)), [])
+        XCTAssertEqual(session.status, .failed("Connection setup timed out"))
+        XCTAssertEqual(session.reconnectDelay, 2)
+        XCTAssertEqual(session.deadline?.date, clock.date.addingTimeInterval(2))
+
+        XCTAssertEqual(session.handle(.disconnected(nil)), [])
+        XCTAssertEqual(session.status, .failed("Connection setup timed out"))
+        XCTAssertEqual(session.reconnectDelay, 2)
+
+        XCTAssertEqual(session.handle(.connected), [.publishStatus(.connecting)])
+        XCTAssertEqual(session.handle(.disconnected(nil)), [.publishStatus(.connecting)])
+        XCTAssertEqual(session.reconnectDelay, 4)
+    }
+
+    func testCentralPowerCycleReturnsToScanningWithoutReconnectLoop() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        XCTAssertEqual(session.status, .authenticating)
+
+        XCTAssertEqual(session.handle(.centralStateChanged(false)), [.publishStatus(.idle)])
+        XCTAssertEqual(session.status, .idle)
+        XCTAssertNil(session.reconnectDelay)
+        XCTAssertTrue(session.deadlines.isEmpty)
+
+        XCTAssertEqual(session.handle(.disconnected(nil)), [])
+        XCTAssertEqual(session.status, .idle)
+        XCTAssertNil(session.reconnectDelay)
+        XCTAssertTrue(session.deadlines.isEmpty)
+
+        clock.date = clock.date.addingTimeInterval(60)
+        XCTAssertEqual(session.tick(), [])
+        XCTAssertNil(session.reconnectDelay)
+
+        XCTAssertEqual(session.handle(.centralStateChanged(true)), [.publishStatus(.scanning)])
+        XCTAssertEqual(session.status, .scanning)
+    }
+
     // MARK: - Reconnect after streaming
 
     func testDisconnectDuringStreamingReturnsToReconnect() throws {
@@ -330,6 +524,77 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         XCTAssertEqual(session.deadline?.date, clock.date.addingTimeInterval(30))
     }
 
+    func testChineseDataBeforeEchoConfirmsChinese() throws {
+        let clock = Clock()
+        let session = makeSession(variant: .chinese, clock: clock)
+        openLink(session, address: address)
+        XCTAssertEqual(session.deadline?.kind, .chineseProbe)
+
+        XCTAssertEqual(
+            session.handle(.notification(notifyTag, chineseDataFrame())),
+            [.publishStatus(.streaming)]
+        )
+        XCTAssertEqual(session.status, .streaming)
+        XCTAssertEqual(session.protocolMode, .chinese)
+        XCTAssertFalse(session.deadlines.contains { $0.kind == .chineseProbe })
+
+        let poll = try XCTUnwrap(session.deadlines.first { $0.kind == .dataRequest })
+        XCTAssertEqual(poll.date, clock.date.addingTimeInterval(60))
+
+        clock.date = clock.date.addingTimeInterval(5)
+        XCTAssertEqual(session.tick(), [])
+        XCTAssertEqual(session.status, .streaming)
+
+        clock.date = clock.date.addingTimeInterval(55)
+        XCTAssertEqual(
+            session.tick(),
+            [
+                .write(
+                    writeTag,
+                    Data(
+                        SibionicsHandshake.chineseDataRequest(
+                            lastIndex: 0,
+                            address: address
+                        )
+                    )
+                ),
+            ]
+        )
+    }
+
+    func testRestoredChineseModeSkipsProbe() throws {
+        let clock = Clock()
+        let session = makeSession(
+            variant: .chinese,
+            protocolMode: .chinese,
+            clock: clock
+        )
+
+        _ = session.handle(.connected)
+        XCTAssertEqual(
+            session.handle(.servicesResolved),
+            [.resolveAddress, .enableNotify(notifyTag)]
+        )
+        XCTAssertEqual(
+            session.handle(.addressResolved(address)),
+            [
+                .write(
+                    writeTag,
+                    Data(
+                        SibionicsHandshake.chineseDataRequest(
+                            lastIndex: 0,
+                            address: address
+                        )
+                    )
+                ),
+                .publishStatus(.syncing),
+            ]
+        )
+        XCTAssertFalse(session.deadlines.contains { $0.kind == .chineseProbe })
+        let wait = try XCTUnwrap(session.deadlines.first { $0.kind == .dataRequest })
+        XCTAssertEqual(wait.date, clock.date.addingTimeInterval(30))
+    }
+
     func testAuthMarkerFallsBackToV120Immediately() throws {
         let clock = Clock()
         let session = makeSession(variant: .chinese, clock: clock)
@@ -387,5 +652,170 @@ final class SibionicsConnectionSessionTests: XCTestCase {
             [.publishStatus(.streaming)]
         )
         XCTAssertEqual(session.status, .streaming)
+    }
+
+    func testLiveRestartPageDuringRestoreDoesNotReRequestHistory() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x08)))
+        _ = session.handleReadings([reading(index: 100, at: clock.date)], live: true)
+
+        let restart = session.handleReadings(
+            [reading(index: 1, at: clock.date)],
+            live: true
+        )
+        XCTAssertTrue(restart.contains(.requestHistory(from: 0)))
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        XCTAssertEqual(
+            session.handleReadings(
+                [reading(index: 2, at: clock.date), reading(index: 3, at: clock.date)],
+                live: false
+            ),
+            []
+        )
+        XCTAssertEqual(session.lastIndex, 4)
+
+        clock.date = clock.date.addingTimeInterval(120)
+        let again = session.handleReadings(
+            [reading(index: 1, at: clock.date)],
+            live: true
+        )
+        XCTAssertFalse(again.contains(.requestHistory(from: 0)))
+        XCTAssertEqual(session.status, .streaming)
+        XCTAssertEqual(session.lastIndex, 4)
+    }
+
+    func testReconnectDuringRestoreStaysRestoring() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x08)))
+        _ = session.handleReadings([reading(index: 100, at: clock.date)], live: true)
+        _ = session.handleReadings([reading(index: 1, at: clock.date)], live: true)
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        XCTAssertEqual(session.handle(.disconnected(nil)), [])
+        XCTAssertEqual(session.status, .restoringHistory)
+        XCTAssertEqual(session.reconnectDelay, 2)
+
+        _ = session.handle(.connected)
+        XCTAssertEqual(session.status, .restoringHistory)
+        _ = session.handle(.servicesResolved)
+        _ = session.handle(.addressResolved(address))
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        XCTAssertEqual(
+            session.handle(.notification(notifyTag, v120Handshake(0x07))),
+            [
+                .write(
+                    writeTag,
+                    Data(SibionicsHandshake.timeSync(unixSeconds: UInt32(clock.date.timeIntervalSince1970)))
+                ),
+            ]
+        )
+        XCTAssertEqual(
+            session.handle(.notification(notifyTag, v120Handshake(0x03))),
+            [.write(writeTag, Data(SibionicsHandshake.dataRequest(lastIndex: 0)))]
+        )
+        XCTAssertEqual(
+            session.handle(.notification(notifyTag, v120Handshake(0x08))),
+            []
+        )
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        XCTAssertEqual(
+            session.handleReadings(
+                [reading(index: 2, at: clock.date)],
+                live: false
+            ),
+            []
+        )
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        XCTAssertEqual(
+            session.handleReadings(
+                [reading(index: 3, at: clock.date)],
+                live: true
+            ),
+            [.publishStatus(.streaming)]
+        )
+        XCTAssertEqual(session.status, .streaming)
+    }
+
+    func testRestoreWithoutLiveReadingTimesOut() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x08)))
+        _ = session.handleReadings([reading(index: 100, at: clock.date)], live: true)
+        _ = session.handleReadings([reading(index: 1, at: clock.date)], live: true)
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        clock.date = clock.date.addingTimeInterval(180)
+        XCTAssertEqual(
+            session.tick(),
+            [.publishStatus(.failed("History restore timed out")), .disconnect]
+        )
+        XCTAssertEqual(session.status, .failed("History restore timed out"))
+        XCTAssertEqual(session.reconnectDelay, 2)
+    }
+
+    func testCentralOffClearsHistoryRestore() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x08)))
+        _ = session.handleReadings([reading(index: 100, at: clock.date)], live: true)
+        _ = session.handleReadings([reading(index: 1, at: clock.date)], live: true)
+        XCTAssertEqual(session.status, .restoringHistory)
+
+        XCTAssertEqual(session.handle(.centralStateChanged(false)), [.publishStatus(.idle)])
+        XCTAssertEqual(session.status, .idle)
+        XCTAssertTrue(session.deadlines.isEmpty)
+
+        XCTAssertEqual(session.handle(.centralStateChanged(true)), [.publishStatus(.scanning)])
+        XCTAssertEqual(session.status, .scanning)
+        XCTAssertEqual(session.handle(.connected), [.publishStatus(.connecting)])
+        XCTAssertEqual(session.status, .connecting)
+    }
+
+    func testRestoredSessionStartIsReused() throws {
+        let clock = Clock()
+        let knownStart = clock.date.addingTimeInterval(-4 * 60 * 60)
+
+        let seeded = makeSession(sessionStart: knownStart, clock: clock)
+        seeded.setLastIndex(200)
+        _ = seeded.handle(.connected)
+        _ = seeded.handle(.servicesResolved)
+        _ = seeded.handle(.addressResolved(address))
+        _ = seeded.handle(.notification(notifyTag, v120Handshake(0x01)))
+        XCTAssertEqual(
+            seeded.handleReadings(
+                [reading(index: 10, at: clock.date)],
+                live: true
+            ),
+            [.requestHistory(from: 0), .publishStatus(.restoringHistory)]
+        )
+
+        let fresh = makeSession(clock: clock)
+        fresh.setLastIndex(200)
+        _ = fresh.handle(.connected)
+        _ = fresh.handle(.servicesResolved)
+        _ = fresh.handle(.addressResolved(address))
+        _ = fresh.handle(.notification(notifyTag, v120Handshake(0x01)))
+        XCTAssertEqual(
+            fresh.handleReadings(
+                [reading(index: 10, at: clock.date)],
+                live: true
+            ),
+            [.publishStatus(.streaming)]
+        )
     }
 }

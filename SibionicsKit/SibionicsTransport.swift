@@ -36,6 +36,13 @@ public enum SibionicsTransportEvent: Equatable, @unchecked Sendable {
     }
 }
 
+/// The protocol family a sensor has been observed to speak. `unknown` is the
+/// probe state; the value comes from setup (Task 17 restores it) or from
+/// traffic that proves one family.
+public enum SibionicsProtocolMode: Equatable, Sendable {
+    case unknown, chinese, v120
+}
+
 /// What the session asks the transport to do, in order.
 ///
 /// The session never holds a `CBPeripheral`; every instruction is a value the
@@ -87,12 +94,17 @@ public struct SibionicsSessionDeadline: Equatable, Sendable {
         case chineseProbe
         /// The V120 auth write got no accept; rotate to the next key group.
         case authentication
+        /// A post-accept handshake step (activation, time sync, data request)
+        /// got no answer; re-send auth, as the Kotlin handshake timeout does.
+        case handshakeStep
         /// Auth was accepted but no data frame arrived.
         case noStream
         /// A Chinese data request got no page, or the 60 s poll is due.
         case dataRequest
-        /// The backoff before the caller may connect again.
+        /// The reconnect backoff before the caller may connect again.
         case reconnect
+        /// A history replay has stopped making progress without a live reading.
+        case restoreHistory
     }
 
     public let kind: Kind
@@ -110,19 +122,31 @@ public struct SibionicsSessionDeadline: Equatable, Sendable {
 /// values here, not scheduled work: the session publishes a deadline and the
 /// caller owns the clock.
 public enum SibionicsSessionTiming {
-    /// `CHINESE_PROBE_TIMEOUT_MS`.
+    /// `CHINESE_PROBE_TIMEOUT_MS` (SibionicsBleManager.kt:90), used by the
+    /// Chinese probe (line 3210).
     public static let chineseProbeWindow: TimeInterval = 5
-    /// `scheduleAuthTimeout` uses `CHINESE_PROBE_TIMEOUT_MS`.
+    /// `scheduleAuthTimeout` uses `CHINESE_PROBE_TIMEOUT_MS` (lines 90,
+    /// 3191-3194); the auth timeout runnable is at lines 297-299 and the call
+    /// at line 1344. There is no separate longer auth window in the declared
+    /// source of truth.
     public static let authenticationWindow: TimeInterval = 5
+    /// `HANDSHAKE_TIMEOUT_MS` (line 92), armed after activation, time-sync and
+    /// data-request writes (lines 1259, 1269, 1285) via
+    /// `scheduleHandshakeTimeout` (lines 3196-3198).
+    public static let handshakeStepWindow: TimeInterval = 15
     /// The documented wrong-variant evidence: an accepted auth followed by no
     /// data for this long.
     public static let noStreamWindow: TimeInterval = 30
-    /// `SETUP_STAGE_TIMEOUT_MS`: services plus address resolution.
+    /// `SETUP_STAGE_TIMEOUT_MS`: services plus address resolution (lines 89,
+    /// 3126).
     public static let gattSetupWindow: TimeInterval = 15
-    /// `CHINESE_DATA_TIMEOUT_MS`.
+    /// `CHINESE_DATA_TIMEOUT_MS` (line 91, scheduled at line 3215).
     public static let chineseDataWindow: TimeInterval = 30
-    /// `CHINESE_POLL_INTERVAL_MS`.
+    /// `CHINESE_POLL_INTERVAL_MS` (line 102, scheduled at line 3229).
     public static let chinesePollInterval: TimeInterval = 60
+    /// `STREAMING_TIMEOUT_MS` (line 101) / `CURRENT_FRESH_MS` (line 103): a
+    /// replay with no page and no live reading is over.
+    public static let restoreHistoryWindow: TimeInterval = 180
     /// First reconnect delay; doubles from here.
     public static let initialReconnectDelay: TimeInterval = 2
     /// Reconnect delay ceiling. Stays under the one-minute reading cadence.
@@ -134,11 +158,15 @@ public enum SibionicsSessionTiming {
 /// This deliberately carries no glucose: a data frame is only "data arrived".
 /// Readings are decoded by `SibionicsDecoder` in the caller and fed back through
 /// `handleReadings`.
+enum SibionicsFrameFamily: Equatable {
+    case chinese, v120
+}
+
 enum SibionicsIncomingFrame: Equatable {
     case authRequired
     case handshake(UInt8)
     case echo
-    case data
+    case data(SibionicsFrameFamily)
     case unrecognized
 }
 
@@ -163,7 +191,9 @@ enum SibionicsIncomingFrames {
             case 0x07:
                 return .echo
             case 0x09:
-                return SibionicsFraming.parse(bytes) == nil ? .unrecognized : .data
+                return SibionicsFraming.parse(bytes) == nil
+                    ? .unrecognized
+                    : .data(.chinese)
             default:
                 return .unrecognized
             }
@@ -178,7 +208,7 @@ enum SibionicsIncomingFrames {
         if plaintext.count == 5, plaintext[0] == 4, handshakeOpcodes.contains(opcode) {
             return .handshake(opcode)
         }
-        return opcode == 0x08 ? .data : .unrecognized
+        return opcode == 0x08 ? .data(.v120) : .unrecognized
     }
 }
 
