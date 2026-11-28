@@ -226,8 +226,9 @@ public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
     ///     `restoreIdentifier(forSensor:)`. Restoration is only requested when
     ///     the host declares the `bluetooth-central` background mode, because
     ///     CoreBluetooth raises an exception otherwise.
-    /// - `sensorName`: an advertised name kept for a diagnostic log line only.
-    ///   It never filters discovery; the FF30 service does.
+    ///   - sensorName: an advertised name kept for a diagnostic log line only.
+    ///     It never filters discovery; the FF30 service does, and a mismatch is
+    ///     logged and accepted.
     public init(restoreIdentifier: String, sensorName: String? = nil) {
         self.restoreIdentifier = restoreIdentifier
         self.sensorName = sensorName

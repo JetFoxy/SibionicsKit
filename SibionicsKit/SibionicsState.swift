@@ -20,13 +20,17 @@ public struct SibionicsState: Codable, Equatable {
     /// The newest schema this build writes and reads.
     ///
     /// Version 1 is the first release. Version 2 distinguishes a persisted
-    /// `autoResetDays` from the value version 1 always wrote: that build had no
-    /// toggle and stored `22` for every SIBIONICS2 sensor, so a stored `22` under
-    /// version 1 or no version is the old default, not a user choice, and decodes
-    /// as disabled. Every field added after the first release is optional in the
-    /// decoder and defaults here, so a versionless state still decodes. A version
-    /// this build does not know is rejected as a whole instead of being decoded
-    /// into a shape this build would then overwrite.
+    /// `autoResetDays` from the value the pre-toggle build always wrote: that
+    /// build had no toggle and stored `22` for every SIBIONICS2 sensor. Version 1
+    /// did have the toggle, but it also re-encoded those old `22` values as
+    /// version 1 without migrating them, so a stored `22` under version 1 (or no
+    /// version) cannot be told apart from an explicit round-1 choice. Because
+    /// that build is an unreleased prerelease and the reset is irreversible, such
+    /// a value decodes as disabled and the user can turn it back on. Every field
+    /// added after the first release is optional in the decoder and defaults
+    /// here, so a versionless state still decodes. A version this build does not
+    /// know is rejected as a whole instead of being decoded into a shape this
+    /// build would then overwrite.
     public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
@@ -171,10 +175,12 @@ public struct SibionicsState: Codable, Equatable {
     /// - Only `identity` is required. Every other field falls back to the same
     ///   value the memberwise initializer would have chosen, so a release that
     ///   adds a field cannot make an existing user's sensor undecodable.
-    /// - Version 1 stored `autoResetDays = 22` for every SIBIONICS2 sensor, and
-    ///   had no UI that could have set it. Migrating that value to the disabled
-    ///   sentinel is what makes the new default-off reset reach existing users;
-    ///   version 2 and later keep `22` because it can only be an explicit choice.
+    /// - Version 1 had the toggle, but it also re-encoded pre-toggle states that
+    ///   carried the old `autoResetDays = 22` default, so a stored `22` there is
+    ///   indistinguishable from an explicit choice. Migrating it to the disabled
+    ///   sentinel is what makes the default-off reset reach those users; a version
+    ///   2 state keeps `22`, because this build writes nothing else there without
+    ///   the toggle.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let storedVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
