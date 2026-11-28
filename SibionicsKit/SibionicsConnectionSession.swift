@@ -195,10 +195,6 @@ public final class SibionicsConnectionSession {
         }
     }
 
-    /// The newest sample time the session has seen, or `nil` before the first
-    /// reading. The manager uses it as the sensor's observed clock anchor.
-    public var lastSampleAt: Date? { lastSeen }
-
     /// Feed decoded readings back. `live` marks the current reading, as opposed
     /// to a historical page. This is where restart detection and the cursor
     /// live; the session never calls the decoder itself.

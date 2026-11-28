@@ -393,17 +393,17 @@ final class SibionicsHistoryReplayTests: XCTestCase {
     func testReplayFromIndexOneWarmsPipelineBeforePublishing() {
         let clock = Clock()
         let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        // The saved cursor is the live frontier of this wear; the journal is
+        // gone, so the upgrade replay has to rebuild it from index 1.
         let (manager, transport) = makeManager(
             clock: clock,
             start: start,
             startVerified: true,
-            lastIndex: 500
+            lastIndex: 180
         )
         driveToStreaming(transport)
 
-        // A live index below the cursor is a restart. The restart page is the
-        // first page of the replay; its event time is the tracked start, so the
-        // session start stays 3 h old and the warm-up is over.
+        // The first page below the cursor is replayed, never published.
         emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
         XCTAssertEqual(manager.session.status, .restoringHistory)
         XCTAssertTrue(manager.isReplayingHistory)
@@ -486,7 +486,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             start: start,
             startVerified: true,
-            lastIndex: 500
+            lastIndex: 180
         )
         driveToStreaming(transport)
 
@@ -644,7 +644,9 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             start: clock.date.addingTimeInterval(-3 * 60 * 60),
             startVerified: true,
-            lastIndex: 500
+            // The cursor is the live frontier of the twenty minutes replayed
+            // below.
+            lastIndex: 20
         )
         driveToStreaming(transport)
 
@@ -845,11 +847,13 @@ final class SibionicsHistoryReplayTests: XCTestCase {
     func testUpgradeReplayStartsFromIndexOneAndIsSafeToCallTwice() {
         let clock = Clock()
         let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        // The persisted cursor is the previous session's live frontier, and this
+        // fixture replays the same 180 minutes, so the replay must reach 180.
         let (manager, transport) = makeManager(
             clock: clock,
             start: start,
             startVerified: true,
-            lastIndex: 500
+            lastIndex: 180
         )
         driveToStreaming(transport)
 
@@ -933,11 +937,19 @@ final class SibionicsHistoryReplayTests: XCTestCase {
     /// A sensor whose own clock lags by minutes must still finish its upgrade
     /// replay: the replay's "reached the live minute" test uses the observed
     /// offset, not a fixed comparison with the phone clock.
-    func testLaggingClockReplayCompletesAndPublishes() {
+    /// The replay ends on the index the wear reached, not on a timestamp.
+    ///
+    /// Every page here, including the last, is six minutes behind the phone
+    /// clock. The old rule compared the page with `now()` inside a 90-second
+    /// window (or an offset that could not exceed it without opening the gate
+    /// early), so this series would never complete and the transfer would time
+    /// out even though it had downloaded the whole wear.
+    func testReplayCompletesOnIndexNotClock() {
         let clock = Clock()
-        // The sensor's clock runs five minutes behind the phone; its start is
-        // derived from its own pages, so indexes and event times agree.
-        let sensorStart = clock.date.addingTimeInterval(-3 * 60 * 60 - 5 * 60)
+        // The sensor's own clock is six minutes behind the phone's; its start is
+        // derived from its pages, so indexes and event times agree with each
+        // other but not with `now()`.
+        let sensorStart = clock.date.addingTimeInterval(-3 * 60 * 60 - 6 * 60)
         var state = SibionicsState(
             identity: identity(),
             protocolMode: .v120,
@@ -952,16 +964,52 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         driveToStreaming(transport)
         XCTAssertTrue(manager.isReplayingHistory)
 
-        // The contiguous series ends at the sensor's live minute, which is five
-        // minutes behind the phone clock: the old fixed window never accepted it.
-        emitPages(transport, from: 1, through: 180, pageSize: 20, sessionStart: sensorStart)
+        emitPages(transport, from: 1, through: 175, pageSize: 5, sessionStart: sensorStart)
         XCTAssertEqual(fetch(manager).count, 0)
         XCTAssertTrue(manager.isReplayingHistory)
 
-        emitPages(transport, from: 181, through: 185, sessionStart: sensorStart)
+        // The final page reaches the persisted cursor (index 180); its event time
+        // is six minutes old and irrelevant to the decision.
+        emitPages(transport, from: 176, through: 180, sessionStart: sensorStart)
         XCTAssertFalse(manager.isReplayingHistory)
         XCTAssertNil(manager.lastReplayError)
         XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
+    /// A page far behind the live index must not open the gate however fresh its
+    /// timestamp: only the index says where the wear has got to.
+    func testBacklogPageDoesNotCompleteReplay() {
+        let clock = Clock()
+        // Pages and the session start agree, so this is one running wear, not a
+        // restart; the timestamps are as fresh as a backlog page can be.
+        let freshStart = clock.date.addingTimeInterval(-25 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: freshStart,
+            sessionStartVerified: true,
+            lastIndex: 180
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        driveToStreaming(transport)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        emitPages(transport, from: 1, through: 19, pageSize: 5, sessionStart: freshStart)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        // A contiguous continuation to index 25, whose newest minute is one
+        // minute old, yet far below the live index (180): publication stays
+        // closed.
+        emitPages(transport, from: 20, through: 25, sessionStart: freshStart)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(
+            manager.isReplayingHistory,
+            "a fresh timestamp must not stand in for the live index"
+        )
     }
 
     @MainActor
@@ -1016,11 +1064,12 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             start: start,
             startVerified: true,
-            lastIndex: 500
+            lastIndex: 180
         )
         driveToStreaming(transport)
 
-        // A restart page makes the manager rebuild its journal on its own.
+        // The empty journal behind a saved cursor makes the manager rebuild it
+        // on its own, from the first connect.
         emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
         XCTAssertTrue(manager.isReplayingHistory)
         emitPages(transport, from: 1, through: 175, sessionStart: start)

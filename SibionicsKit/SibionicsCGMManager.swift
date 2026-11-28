@@ -52,13 +52,16 @@ public struct SibionicsLifecycleProgress: DeviceLifecycleProgress, Equatable {
 /// contiguous order through a fresh pipeline, and nothing from that replay is
 /// published (R58). The replay ends only when the journal is contiguous from
 /// its first minute, every sample has been fed, and a page continues the series
-/// at the live frontier. Readings at or below the pipeline frontier are dropped
-/// before the pipeline sees them, so a re-delivered page - including the same
-/// minutes under a refined sync epoch - is never published twice. A page buys
-/// another 180 s only when the journal actually grows, and
-/// ``maximumReplayDuration`` caps the whole transfer on the monotonic clock.
-/// `isReplayingHistory` and `historyReplayProgress` are the public seams the UI
-/// uses to show progress instead of a reading.
+/// up to the live frontier. The frontier is an index, not a timestamp: the
+/// cursor the previous session left, or the newest index of a page that arrived
+/// while streaming, so a sensor whose clock lags the phone does not stall the
+/// transfer. Readings at or below the pipeline frontier are dropped before the
+/// pipeline sees them, so a re-delivered page - including the same minutes under
+/// a refined sync epoch - is never published twice. A page buys another 180 s
+/// only when the journal actually grows, and ``maximumReplayDuration`` caps the
+/// whole transfer on the monotonic clock. `isReplayingHistory` and
+/// `historyReplayProgress` are the public seams the UI uses to show progress
+/// instead of a reading.
 ///
 /// **Reset.** The SIBIONICS2 maintenance reset is off for a sensor this build
 /// has never driven: a fresh state starts with
@@ -164,6 +167,13 @@ public final class SibionicsCGMManager: CGMManager {
     /// replay is contiguous nothing may be published from the cold pipeline.
     private var pendingUpgradeReplay = false
 
+    /// The newest index known to be live.
+    ///
+    /// Seeded from the persisted cursor when a wear is resumed (the previous
+    /// session stopped there) and updated by every page that arrives while
+    /// streaming. It is what the replay must reach before publication resumes;
+    /// nil while a restarted wear has no such anchor.
+    private var liveFrontierIndex: Int?
     /// A reset was sent for the current policy decision. Prevents the same
     /// still-true decision from writing the packet again on every tick.
     private var resetInFlight = false
@@ -291,6 +301,12 @@ public final class SibionicsCGMManager: CGMManager {
             self.pipelineFrontier = last
         } else if let next = restoredState.lastIndex, next > 0 {
             self.pipelineFrontier = next - 1
+        }
+        // The persisted cursor is the newest index the previous session knew to
+        // be live. It is the frontier an upgrade replay has to reach; a journal
+        // with no cursor has only the live page (or a restart) to anchor on.
+        if let next = restoredState.lastIndex, next > 0 {
+            self.liveFrontierIndex = next - 1
         }
         // A cursor with no journal is the upgrade path (or a container that lost
         // the journal). The saved pipeline state cannot cover those minutes, so
@@ -831,35 +847,36 @@ public final class SibionicsCGMManager: CGMManager {
         // in wire order or descending, and may repeat an index.
         let ordered = Self.orderedUnique(readings)
         let now = now()
-        // Captured before the page is folded into the session: the newest sample
-        // the session already holds is what tells how far the sensor's own clock
-        // runs behind.
-        let clockLag = sensorClockLag(now: now)
         let replayActiveBefore = historyReplay != nil
         let wasRestoring = session.status == .restoringHistory
         // While the manager owns a replay, the page is history even if it
         // touches the current minute: the session must not leave `.restoring`
         // on a history page, or the next page would be mistaken for a restart.
         let pageIsLive = !replayActiveBefore
-            && (!wasRestoring || ordered.contains {
-                Self.isCurrent($0.eventTime, now: now, clockLag: clockLag)
-            })
+            && (!wasRestoring || ordered.contains { Self.isFresh($0.eventTime, now: now) })
 
         var statusChanged = apply(session.handleReadings(ordered, live: pageIsLive))
 
         // A page that proved a session restart starts a new sensor session: its
-        // journal and pipeline describe the old one and cannot be reused.
+        // journal and pipeline describe the old one and cannot be reused. The
+        // old cursor is not an anchor for the new wear, so the frontier becomes
+        // unknown until the sensor's current record arrives.
         if !wasRestoring, session.status == .restoringHistory {
+            liveFrontierIndex = nil
             beginHistoryReplay(clearJournal: true, reason: "restart")
             publishedIndices.removeAll()
             lastReplayError = nil
+        } else if pageIsLive, let newest = ordered.last?.index {
+            // The page arrived while streaming: its newest index is where the
+            // sensor is now, and the replay (if a gap starts below) must reach it.
+            liveFrontierIndex = max(liveFrontierIndex ?? newest, newest)
         }
         refineSessionStartFromReplay(ordered, now: now)
 
         if historyReplay != nil {
-            statusChanged = ingestReplayPage(ordered, now: now, clockLag: clockLag) || statusChanged
+            statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
         } else if beginGapReplayIfNeeded(ordered, now: now) {
-            statusChanged = ingestReplayPage(ordered, now: now, clockLag: clockLag) || statusChanged
+            statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
         } else {
             statusChanged = process(ordered, now: now) || statusChanged
         }
@@ -873,15 +890,11 @@ public final class SibionicsCGMManager: CGMManager {
 
     /// Journal a replay page, feed the pipeline and ask for the next hole.
     ///
-    /// The replay ends only on a page that continues a contiguous series into
-    /// the current minute. That page is processed normally afterwards, so its
+    /// The replay ends only on a page that continues a contiguous series up to
+    /// the live frontier. That page is processed normally afterwards, so its
     /// readings are fed exactly once and the pipeline warmed by the replay
     /// carries straight into live publication.
-    private func ingestReplayPage(
-        _ ordered: [SibionicsReading],
-        now: Date,
-        clockLag: TimeInterval
-    ) -> Bool {
+    private func ingestReplayPage(_ ordered: [SibionicsReading], now: Date) -> Bool {
         guard let replay = historyReplay else { return process(ordered, now: now) }
 
         if replay.isContiguous, let next = replay.nextExpectedIndex {
@@ -889,18 +902,12 @@ public final class SibionicsCGMManager: CGMManager {
             let startsAtNext = continuation.first?.index == next
             let gapless = zip(continuation, continuation.dropFirst())
                 .allSatisfy { $1.index == $0.index + 1 }
-            if startsAtNext, gapless,
-               continuation.contains(where: {
-                   Self.isCurrent($0.eventTime, now: now, clockLag: clockLag)
-               }) {
+            if startsAtNext, gapless, reachesLiveFrontier(continuation, now: now) {
                 lastReplayError = nil
                 let statusChanged = clearActiveReplay(reason: "complete")
                 return process(continuation, now: now) || statusChanged
             }
-            if continuation.isEmpty,
-               ordered.contains(where: {
-                   Self.isCurrent($0.eventTime, now: now, clockLag: clockLag)
-               }) {
+            if continuation.isEmpty, reachesLiveFrontier(ordered, now: now) {
                 // The live page re-delivered minutes the replay already holds.
                 // The series is complete; nothing new is publishable.
                 lastReplayError = nil
@@ -1458,8 +1465,8 @@ public final class SibionicsCGMManager: CGMManager {
     /// minute of the page that carried it.
     ///
     /// The page itself is already known to be a live page (the replay gate and
-    /// ``isCurrent`` decide that). Labelling is then relative to the sensor's own
-    /// newest minute, which is the offset the session observes: a sensor whose
+    /// the live frontier decide that). Labelling is then relative to the sensor's
+    /// own newest minute, which is the offset the session observes: a sensor whose
     /// clock lags the phone by several minutes keeps every index/time pairing
     /// consistent, so comparing against `now()` with a fixed 90-second window
     /// would mark every reading of the whole wear as backfill.
@@ -1467,48 +1474,32 @@ public final class SibionicsCGMManager: CGMManager {
         date < pageNewest.addingTimeInterval(-SibionicsSessionPolicy.readingInterval)
     }
 
-    /// Whether a page carries the minute the phone clock is in, or the sensor's
-    /// own live minute when its clock is known to lag.
+    /// Whether a page has reached the index known to be live.
     ///
-    /// This is the replay gate's "the series has caught up" test. It must not be a
-    /// fixed comparison with `now()`: a sensor whose clock runs minutes behind
-    /// keeps every index/time pairing consistent, so a contiguous replay would
-    /// never look current and would end in a timeout on every upgrade. The lag is
-    /// measured from the newest sample the session already holds, capped at
-    /// ``maximumAssumedClockLag`` so a deep backlog replay cannot make its old
-    /// pages look current. Sample labelling uses the page's own newest minute
-    /// instead; see ``isBackfill(_:pageNewest:)``.
-    private static func isCurrent(
-        _ date: Date,
-        now: Date,
-        clockLag: TimeInterval
-    ) -> Bool {
-        let delta = date.timeIntervalSince(now) + clockLag
-        return delta >= -90 && delta <= 10 * 60
+    /// The frontier is an index, never a timestamp: a sensor whose clock runs
+    /// behind the phone still serves the minutes the wear has reached, and the
+    /// manager knows where that is from the cursor the previous session left or
+    /// from the page that arrived while streaming. A page far behind that index
+    /// is backlog however recent its event time.
+    ///
+    /// A replay started by a restart has no frontier: the new wear's indices
+    /// begin at 1 and the wire carries no "this is the current record" marker for
+    /// a first page that is already hours old. Only there does the old freshness
+    /// window remain, so that an un-replayed wear cannot publish.
+    private func reachesLiveFrontier(_ readings: [SibionicsReading], now: Date) -> Bool {
+        if let frontier = liveFrontierIndex {
+            return readings.contains { $0.index >= frontier }
+        }
+        return readings.contains { Self.isFresh($0.eventTime, now: now) }
     }
 
-    /// The largest offset the replay gate attributes to the sensor's clock rather
-    /// than to a backlog.
-    ///
-    /// A page can only be told apart from a backlog page by how close it is to
-    /// the phone clock; the sensor's own timestamps cannot separate drift from a
-    /// page that is genuinely old. Three reading intervals therefore covers a
-    /// clock that runs a few minutes behind (the old fixed window tolerated 90
-    /// seconds) without letting a multi-minute backlog page pass for the live
-    /// minute.
-    static let maximumAssumedClockLag: TimeInterval =
-        3 * SibionicsSessionPolicy.readingInterval
-
-    /// How far the sensor's own clock runs behind the caller's, from the newest
-    /// sample the session held before the current page.
-    ///
-    /// A healthy stream delivers a page about one reading interval after its
-    /// newest minute, so that interval is subtracted; everything beyond it is
-    /// drift (or backlog, which the caller caps).
-    private func sensorClockLag(now: Date) -> TimeInterval {
-        guard let newest = session.lastSampleAt else { return 0 }
-        let drift = now.timeIntervalSince(newest) - SibionicsSessionPolicy.readingInterval
-        return min(max(drift, 0), Self.maximumAssumedClockLag)
+    /// Whether a sample is close to the phone clock. Used only where the sensor
+    /// publishes no index to anchor on (see ``reachesLiveFrontier``) and to
+    /// decide whether a page received while a session-level restore is running
+    /// is the live page.
+    private static func isFresh(_ date: Date, now: Date) -> Bool {
+        let delta = date.timeIntervalSince(now)
+        return delta >= -90 && delta <= 10 * 60
     }
 
     private static func isTerminal(_ status: SibionicsSessionStatus) -> Bool {
