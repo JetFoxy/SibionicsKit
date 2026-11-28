@@ -204,19 +204,23 @@ final class SibionicsPacketBuilderTests: XCTestCase {
         XCTAssertTrue(SibionicsKeys.verifyChecksum(plaintext))
     }
 
-    /// R21: the V120 builder clamps like Kotlin's `buildChineseDataRequest`
-    /// (`max(lastIndex, 1).coerceIn(1, 0xFFFF)`), so index 0 becomes 1 and the
-    /// frame carries Kotlin's `06 08 01 00 00 00 F1` plaintext, never index 0.
-    func testDataRequestClampsZeroIndexToOne() {
-        let plaintext = SibionicsKeys.decrypt(SibionicsHandshake.dataRequest(lastIndex: 0))
-        XCTAssertEqual(plaintext, [0x06, 0x08, 0x01, 0x00, 0x00, 0x00, 0xF1])
+    /// Kotlin's `buildDataRequestPacket` accepts index 0
+    /// (`lastIndex.coerceIn(0, 0xFFFF)`), so a zero index must reach the wire
+    /// unchanged: `06 08 00 00 00 00 F2` before RC4.
+    func testDataRequestAcceptsZeroIndex() {
+        let encrypted = SibionicsHandshake.dataRequest(lastIndex: 0)
+        XCTAssertEqual(encrypted, [0x21, 0xFF, 0x6F, 0xD9, 0x08, 0x73, 0xAA])
+
+        let plaintext = SibionicsKeys.decrypt(encrypted)
+        XCTAssertEqual(plaintext, [0x06, 0x08, 0x00, 0x00, 0x00, 0x00, 0xF2])
         XCTAssertTrue(SibionicsKeys.verifyChecksum(plaintext))
+    }
 
-        let negative = SibionicsKeys.decrypt(SibionicsHandshake.dataRequest(lastIndex: -5))
-        XCTAssertEqual(Array(negative[2 ..< 4]), [0x01, 0x00], "Negative indices clamp to 1")
-
-        let overflow = SibionicsKeys.decrypt(SibionicsHandshake.dataRequest(lastIndex: 70_000))
-        XCTAssertEqual(Array(overflow[2 ..< 4]), [0xFF, 0xFF], "Indices above 0xFFFF clamp to 0xFFFF")
+    /// Kotlin clamps the upper bound only; `0x1_0000` becomes `0xFFFF`.
+    func testDataRequestClampsIndexAboveUInt16Max() {
+        let plaintext = SibionicsKeys.decrypt(SibionicsHandshake.dataRequest(lastIndex: 0x1_0000))
+        XCTAssertEqual(plaintext, [0x06, 0x08, 0xFF, 0xFF, 0x00, 0x00, 0xF4])
+        XCTAssertTrue(SibionicsKeys.verifyChecksum(plaintext))
     }
 
     func testResetPacketSize() {

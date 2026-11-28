@@ -176,11 +176,11 @@ public enum SibionicsHandshake {
 
     /// Data request: `[0x06, 0x08, index u16 LE, 0, 0, checksum]`.
     ///
-    /// The index is clamped with `max(lastIndex, 1)` into `1 ... 0xFFFF`, the
-    /// same rule as Kotlin's `buildChineseDataRequest`. Index 0 therefore sends
-    /// index 1 and never a zero frame.
+    /// The index is clamped into `0 ... 0xFFFF`, exactly like Kotlin's
+    /// `buildDataRequestPacket` (`lastIndex.coerceIn(0, 0xFFFF)`). Index 0 is
+    /// legal on V120; only the Chinese `buildChineseDataRequest` raises it to 1.
     public static func dataRequest(lastIndex: Int) -> [UInt8] {
-        let index = min(max(lastIndex, 1), 0xFFFF)
+        let index = min(max(lastIndex, 0), 0xFFFF)
 
         var packet = [UInt8](repeating: 0, count: 7)
         packet[0] = dataRequestLength
