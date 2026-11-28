@@ -56,6 +56,19 @@ public enum SibionicsSessionAction: Equatable, Sendable {
     case publishStatus(SibionicsSessionStatus)
 }
 
+/// A stable reason for a failed sensor session.
+///
+/// The UI switches on the kind and localises it; the English phrase in
+/// ``diagnosticDescription`` is for the log only. A wording change can never
+/// reclassify a failure.
+public enum SibionicsFailure: String, Equatable, Sendable {
+    case historyTimeout
+    case setupTimeout
+    case authenticationFailed
+    case linkLost
+    case unknown
+}
+
 /// User-facing connection state. `.wrongVariant` and `.addressUnavailable` are
 /// terminal until the caller resets the session.
 public enum SibionicsSessionStatus: Equatable, Sendable {
@@ -68,7 +81,7 @@ public enum SibionicsSessionStatus: Equatable, Sendable {
     case restoringHistory
     case wrongVariant
     case addressUnavailable
-    case failed(String)
+    case failed(SibionicsFailure)
 }
 
 /// The transport surface the CGM manager drives.

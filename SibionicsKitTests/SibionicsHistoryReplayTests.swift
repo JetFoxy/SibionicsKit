@@ -71,7 +71,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
     }
 
     @MainActor
-    private final class RecordingDelegate: CGMManagerDelegate {
+    private final class RecordingDelegate: @preconcurrency CGMManagerDelegate {
         private let expectation: XCTestExpectation?
         private(set) var events: [PersistedCgmEvent] = []
 
@@ -571,7 +571,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         clock.date = clock.date.addingTimeInterval(181)
         manager.tick()
 
-        XCTAssertEqual(manager.session.status, .failed("History restore timed out"))
+        XCTAssertEqual(manager.session.status, .failed(.historyTimeout))
         XCTAssertFalse(manager.isReplayingHistory)
         XCTAssertEqual(manager.lastReplayError, "History restore timed out")
         XCTAssertEqual(manager.cgmStatusHighlight?.state, .warning)
@@ -952,6 +952,132 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         XCTAssertFalse(manager.isReplayingHistory)
         XCTAssertEqual(manager.journalSampleCount, completedCount)
         XCTAssertEqual(manager.session.status, .streaming)
+
+        // A lost journal invalidates the completion marker: the restore must
+        // be usable again instead of a permanent no-op.
+        let lostState = manager.currentState
+        XCTAssertEqual(lostState.historyReplayCompleted, true)
+        let (replaced, _) = makeManager(state: lostState, clock: clock)
+        XCTAssertTrue(replaced.needsUpgradeReplay)
+        replaced.startUpgradeReplay()
+        XCTAssertTrue(replaced.isReplayingHistory)
+    }
+
+    func testStatusHighlightCopyIsLocalised() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+        emitRawPage(transport, baseIndex: 1, count: 1, baseEventTime: 0)
+        clock.date = clock.date.addingTimeInterval(181)
+        manager.tick()
+
+        XCTAssertEqual(manager.session.status, .failed(.historyTimeout))
+        // The kit's copy comes from the framework bundle, not Bundle.main, and
+        // not from the fallback.
+        XCTAssertNotEqual(SibionicsLocalized.bundle, Bundle.main)
+        XCTAssertEqual(
+            SibionicsLocalized.string("status.failure.historyTimeout", fallback: "missing resource"),
+            "History restore timed out"
+        )
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            SibionicsFailure.historyTimeout.localizedMessage
+        )
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            "History restore timed out"
+        )
+        XCTAssertEqual(
+            SibionicsLocalized.string("status.inoperable.wrongVariant", fallback: "missing resource"),
+            "The sensor is not answering with the configured model."
+        )
+    }
+
+    func testWarmupHighlightReturnsAfterRestart() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            lastIndex: 500
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        driveToStreaming(transport)
+        emitPages(transport, from: 500, through: 500, sessionStart: start)
+        XCTAssertFalse(fetch(manager).isEmpty)
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            SibionicsLocalized.string("status.calibrationDropped", fallback: "Calibration points dropped")
+        )
+
+        // A restart starts a new, clock-filled session. Its warm-up must win
+        // over the still-pending migration notice.
+        emitPages(transport, from: 1, through: 1, sessionStart: clock.date)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertEqual(manager.journalSampleCount, 1)
+        emitPages(transport, from: 2, through: 10, sessionStart: clock.date)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            SibionicsLocalized.string("status.warmUp", fallback: "Sensor warm-up")
+        )
+        XCTAssertEqual(manager.cgmStatusHighlight?.state, .normalCGM)
+    }
+
+    @MainActor
+    func testUpgradeNoticeEventIsPersistedOncePerEpoch() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        driveToStreaming(transport)
+
+        // No delegate: the event must not be marked sent.
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+        XCTAssertFalse(fetch(manager).isEmpty)
+        XCTAssertNil(manager.currentState.upgradeNoticeEventEpoch)
+
+        let delegate = RecordingDelegate(
+            expectation: expectation(description: "calibration-drop event")
+        )
+        manager.cgmManagerDelegate = delegate
+        emitPages(transport, from: 6, through: 10, sessionStart: start)
+        XCTAssertFalse(fetch(manager).isEmpty)
+        waitForExpectations(timeout: 2)
+        XCTAssertEqual(delegate.events.count, 1)
+        XCTAssertEqual(delegate.events.first?.error?.code, "calibrationPointsDropped")
+        let epoch = manager.currentState.upgradeNoticeEventEpoch
+        XCTAssertNotNil(epoch)
+
+        // Another published page in the same epoch does not repeat it.
+        emitPages(transport, from: 11, through: 15, sessionStart: start)
+        XCTAssertFalse(fetch(manager).isEmpty)
+        XCTAssertEqual(delegate.events.count, 1)
+        XCTAssertEqual(manager.currentState.upgradeNoticeEventEpoch, epoch)
+
+        // The marker survives a relaunch of the same state.
+        let (relaunched, _) = makeManager(state: manager.currentState, clock: clock)
+        XCTAssertEqual(relaunched.currentState.upgradeNoticeEventEpoch, epoch)
     }
 
     // MARK: - Epoch refinement
@@ -1166,7 +1292,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         clock.date = clock.date.addingTimeInterval(181)
         manager.tick()
         XCTAssertEqual(manager.lastReplayError, SibionicsCGMManager.replayTimeoutMessage)
-        XCTAssertEqual(manager.session.status, .failed(SibionicsCGMManager.replayTimeoutMessage))
+        XCTAssertEqual(manager.session.status, .failed(.historyTimeout))
 
         // Recover on a later connection and publish a live value: the healthy
         // stream must clear the settings-screen error.

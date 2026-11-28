@@ -601,7 +601,7 @@ final class SibionicsCGMManagerTests: XCTestCase {
 
         clock.date = clock.date.addingTimeInterval(200)
         manager.tick()
-        XCTAssertEqual(manager.session.status, .failed("History restore timed out"))
+        XCTAssertEqual(manager.session.status, .failed(.historyTimeout))
     }
 
     func testSyncIdentifierChangesAcrossSessionRestart() {

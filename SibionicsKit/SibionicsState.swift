@@ -50,6 +50,9 @@ public struct SibionicsState: Codable, Equatable {
     /// the calibration-drop notice was acknowledged. A different sensor or a
     /// new session does not inherit the acknowledgement.
     public var legacyNoticeAcknowledgedEpoch: String?
+    /// The session epoch for which the calibration-drop event was sent, so a
+    /// relaunch does not repeat it and a missing delegate does not lose it.
+    public var upgradeNoticeEventEpoch: String?
     /// Whether a history replay already rebuilt this state's journal to the
     /// live frontier. It stops a later "Restore history" tap from clearing and
     /// downloading the same wear again.

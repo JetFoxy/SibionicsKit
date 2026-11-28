@@ -296,7 +296,7 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         clock.date = clock.date.addingTimeInterval(1)
         XCTAssertEqual(
             session.tick(),
-            [.publishStatus(.failed("Connection setup timed out")), .disconnect]
+            [.publishStatus(.failed(.setupTimeout)), .disconnect]
         )
         XCTAssertNotEqual(session.status, .wrongVariant)
 
@@ -394,21 +394,21 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         clock.date = clock.date.addingTimeInterval(15)
         XCTAssertEqual(
             session.tick(),
-            [.publishStatus(.failed("Connection setup timed out")), .disconnect]
+            [.publishStatus(.failed(.setupTimeout)), .disconnect]
         )
-        XCTAssertEqual(session.status, .failed("Connection setup timed out"))
+        XCTAssertEqual(session.status, .failed(.setupTimeout))
         XCTAssertEqual(session.reconnectDelay, 2)
         let armed = try XCTUnwrap(session.deadline)
         XCTAssertEqual(armed.kind, .reconnect)
         XCTAssertEqual(armed.date, clock.date.addingTimeInterval(2))
 
         XCTAssertEqual(session.handle(.disconnected(nil)), [])
-        XCTAssertEqual(session.status, .failed("Connection setup timed out"))
+        XCTAssertEqual(session.status, .failed(.setupTimeout))
         XCTAssertEqual(session.reconnectDelay, 2)
         XCTAssertEqual(session.deadline?.date, clock.date.addingTimeInterval(2))
 
         XCTAssertEqual(session.handle(.disconnected(nil)), [])
-        XCTAssertEqual(session.status, .failed("Connection setup timed out"))
+        XCTAssertEqual(session.status, .failed(.setupTimeout))
         XCTAssertEqual(session.reconnectDelay, 2)
 
         XCTAssertEqual(session.handle(.connected), [.publishStatus(.connecting)])
@@ -760,9 +760,9 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         clock.date = clock.date.addingTimeInterval(180)
         XCTAssertEqual(
             session.tick(),
-            [.publishStatus(.failed("History restore timed out")), .disconnect]
+            [.publishStatus(.failed(.historyTimeout)), .disconnect]
         )
-        XCTAssertEqual(session.status, .failed("History restore timed out"))
+        XCTAssertEqual(session.status, .failed(.historyTimeout))
         XCTAssertEqual(session.reconnectDelay, 2)
     }
 

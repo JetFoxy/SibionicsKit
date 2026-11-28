@@ -75,14 +75,16 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         case failed(Failure)
     }
 
-    /// A typed failure with user-facing, localized copy. The manager's raw
-    /// English diagnostic is kept only as `diagnostic` for the settings
-    /// diagnostics section; it is never the primary text.
+    /// A typed failure with user-facing, localized copy. The manager reports a
+    /// stable ``SibionicsFailure`` kind; its English diagnostic stays in the
+    /// logger and is never primary UI text.
     public enum Failure: Equatable {
         case wrongVariant
         case addressUnavailable
         case historyRestoreTimedOut
-        case sensorLinkFailed(String)
+        case setupTimedOut
+        case authenticationFailed
+        case linkLost
 
         public var message: String {
             switch self {
@@ -101,24 +103,32 @@ public final class SibionicsSettingsViewModel: ObservableObject {
                     localized: "History restore timed out. Readings resume when the sensor's stored data is available.",
                     comment: "Post-pair failure: the history transfer exceeded its window"
                 )
-            case .sensorLinkFailed:
+            case .setupTimedOut:
                 return String(
-                    localized: "The sensor link failed. The app will keep trying.",
-                    comment: "Post-pair failure: a sensor connection failure"
+                    localized: "Connection setup timed out. Move closer to the sensor and try again.",
+                    comment: "Post-pair failure: the setup window expired before the sensor answered"
+                )
+            case .authenticationFailed:
+                return String(
+                    localized: "The sensor rejected the connection. Check the sensor model and try again.",
+                    comment: "Post-pair failure: the sensor rejected authentication"
+                )
+            case .linkLost:
+                return String(
+                    localized: "The sensor link was lost. The app will keep trying.",
+                    comment: "Post-pair failure: a sensor link dropped"
                 )
             }
         }
 
-        /// The manager's raw message, for the settings diagnostics section
-        /// only. Nil when the manager text is already covered by the copy.
-        public var diagnostic: String? {
-            switch self {
-            case .wrongVariant, .addressUnavailable:
-                return nil
-            case .historyRestoreTimedOut:
-                return SibionicsCGMManager.replayTimeoutMessage
-            case let .sensorLinkFailed(raw):
-                return raw
+        /// Map the manager's stable kind. No message text is compared, so a
+        /// wording change cannot reclassify a failure.
+        public init(_ failure: SibionicsFailure) {
+            switch failure {
+            case .historyTimeout: self = .historyRestoreTimedOut
+            case .setupTimeout: self = .setupTimedOut
+            case .authenticationFailed: self = .authenticationFailed
+            case .linkLost, .unknown: self = .linkLost
             }
         }
     }
@@ -332,10 +342,8 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         switch manager.connectionStatus {
         case .restoringHistory:
             activity = .restoringHistory(progress: manager.historyReplayProgress)
-        case let .failed(message):
-            activity = message == SibionicsCGMManager.replayTimeoutMessage
-                ? .failed(.historyRestoreTimedOut)
-                : .failed(.sensorLinkFailed(message))
+        case let .failed(failure):
+            activity = .failed(Failure(failure))
         case .wrongVariant:
             activity = .failed(.wrongVariant)
         case .addressUnavailable:

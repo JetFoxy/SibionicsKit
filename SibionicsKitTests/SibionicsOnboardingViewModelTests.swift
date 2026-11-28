@@ -310,7 +310,7 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         // English diagnostic.
         clock.date = clock.date.addingTimeInterval(181)
         manager.tick()
-        XCTAssertEqual(manager.connectionStatus, .failed(SibionicsCGMManager.replayTimeoutMessage))
+        XCTAssertEqual(manager.connectionStatus, .failed(.historyTimeout))
 
         let viewModel = SibionicsSettingsViewModel(manager: manager, store: MemoryStore())
 
@@ -325,9 +325,17 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
                 comment: "Post-pair failure: the history transfer exceeded its window"
             )
         )
-        // The raw manager text is diagnostics only, never the primary copy.
-        XCTAssertEqual(failure.diagnostic, SibionicsCGMManager.replayTimeoutMessage)
-        XCTAssertNotEqual(failure.message, SibionicsCGMManager.replayTimeoutMessage)
+        // The raw English diagnostic stays on the manager for diagnostics; the
+        // view model's primary copy is its own localized string.
+        XCTAssertEqual(manager.lastReplayError, SibionicsCGMManager.replayTimeoutMessage)
+        XCTAssertNotEqual(failure.message, manager.lastReplayError)
+
+        // Every manager kind maps by value, never by comparing message text.
+        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.historyTimeout), .historyRestoreTimedOut)
+        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.setupTimeout), .setupTimedOut)
+        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.authenticationFailed), .authenticationFailed)
+        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.linkLost), .linkLost)
+        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.unknown), .linkLost)
     }
 
     // MARK: - Experimental variants

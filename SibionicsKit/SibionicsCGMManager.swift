@@ -149,10 +149,8 @@ public final class SibionicsCGMManager: CGMManager {
     public private(set) var lastReplayError: String?
     /// A reading was published in this run. The calibration-drop notice is
     /// surfaced with it, so Home shows the notice without opening settings.
+    /// A restart clears it: the new session's warm-up must win again.
     private var hasPublishedReading = false
-    /// The one-shot CGM event that records the dropped calibration points was
-    /// sent. The event is informational; the highlight is the visible part.
-    private var upgradeNoticeEventSent = false
 
     /// A reset was sent for the current policy decision. Prevents the same
     /// still-true decision from writing the packet again on every tick.
@@ -271,6 +269,13 @@ public final class SibionicsCGMManager: CGMManager {
         self.transport = transport
 
         let journalSamples = self.journal.samples
+        if journalSamples.isEmpty, (restoredState.lastIndex ?? 0) > 0 {
+            // A completed replay marker belongs to the journal it completed. A
+            // container change can leave the state but not the file; the
+            // restore action must be usable again instead of being a permanent
+            // no-op behind a stale marker.
+            self.state.historyReplayCompleted = nil
+        }
         if let last = journalSamples.last?.index {
             self.pipelineFrontier = last
         } else if let next = restoredState.lastIndex, next > 0 {
@@ -408,11 +413,22 @@ public final class SibionicsCGMManager: CGMManager {
         withLock {
             switch session.status {
             case .wrongVariant:
-                return "The sensor is not answering with the configured model."
+                return SibionicsLocalized.string(
+                    "status.inoperable.wrongVariant",
+                    fallback: "The sensor is not answering with the configured model."
+                )
             case .addressUnavailable:
-                return "The sensor's Bluetooth address could not be read."
+                return SibionicsLocalized.string(
+                    "status.inoperable.addressUnavailable",
+                    fallback: "The sensor's Bluetooth address could not be read."
+                )
             default:
-                return nil
+                return Self.isTerminal(session.status)
+                    ? SibionicsLocalized.string(
+                        "status.inoperable.fallback",
+                        fallback: "The sensor is not available."
+                    )
+                    : nil
             }
         }
     }
@@ -444,9 +460,9 @@ public final class SibionicsCGMManager: CGMManager {
         withLock {
             if needsUpgradeNoticeLocked, hasPublishedReading, session.status == .streaming {
                 return SibionicsStatusHighlight(
-                    localizedMessage: String(
-                        localized: "Calibration points dropped",
-                        comment: "CGM status: previous calibration points were not migrated"
+                    localizedMessage: SibionicsLocalized.string(
+                        "status.calibrationDropped",
+                        fallback: "Calibration points dropped"
                     ),
                     imageName: "exclamationmark.triangle.fill",
                     state: .warning
@@ -937,18 +953,24 @@ public final class SibionicsCGMManager: CGMManager {
         // persists the event, and Home shows the status highlight. The user
         // does not have to open settings to learn that old calibration points
         // were dropped.
-        if needsUpgradeNoticeLocked, !upgradeNoticeEventSent {
-            upgradeNoticeEventSent = true
+        let epoch = sessionEpochLocked()
+        if needsUpgradeNoticeLocked,
+           delegate.delegate != nil,
+           state.upgradeNoticeEventEpoch != epoch
+        {
             let event = PersistedCgmEvent(
                 date: now,
                 type: .sensorIssue,
                 deviceIdentifier: "sibionics-\(sampleIdentifierPrefix)",
                 error: CgmEventError(
                     code: "calibrationPointsDropped",
-                    message: "Previous calibration points were dropped because the kit has no calibration engine.",
+                    // No English prose: the code is the stable, localisable
+                    // detail a host can render from its own copy.
+                    message: nil,
                     isFatal: false
                 )
             )
+            mutate { $0.upgradeNoticeEventEpoch = epoch }
             delegate.notify { [weak self] delegate in
                 guard let self else { return }
                 delegate?.cgmManager(self, hasNew: [event])
@@ -979,6 +1001,11 @@ public final class SibionicsCGMManager: CGMManager {
     private func beginHistoryReplay(clearJournal: Bool, reason: String) {
         clearReplayState()
         lastReplayError = nil
+        if reason == "restart" {
+            // A new session's warm-up must win over a pending migration
+            // notice, which is surfaced only with a published reading.
+            hasPublishedReading = false
+        }
         if clearJournal {
             journal.clear()
         }
@@ -1332,33 +1359,33 @@ public final class SibionicsCGMManager: CGMManager {
         switch status {
         case .wrongVariant:
             return SibionicsStatusHighlight(
-                localizedMessage: String(
-                    localized: "Wrong sensor model",
-                    comment: "CGM status: the configured sensor model did not answer"
+                localizedMessage: SibionicsLocalized.string(
+                    "status.wrongVariant",
+                    fallback: "Wrong sensor model"
                 ),
                 imageName: "exclamationmark.circle.fill",
                 state: .critical
             )
         case .addressUnavailable:
             return SibionicsStatusHighlight(
-                localizedMessage: String(
-                    localized: "Sensor address unavailable",
-                    comment: "CGM status: the BLE address could not be resolved"
+                localizedMessage: SibionicsLocalized.string(
+                    "status.addressUnavailable",
+                    fallback: "Sensor address unavailable"
                 ),
                 imageName: "exclamationmark.circle.fill",
                 state: .critical
             )
-        case let .failed(message):
+        case let .failed(failure):
             return SibionicsStatusHighlight(
-                localizedMessage: message,
+                localizedMessage: failure.localizedMessage,
                 imageName: "exclamationmark.circle.fill",
                 state: .warning
             )
         case .restoringHistory:
             return SibionicsStatusHighlight(
-                localizedMessage: String(
-                    localized: "Restoring history",
-                    comment: "CGM status: history replay is in progress"
+                localizedMessage: SibionicsLocalized.string(
+                    "status.restoringHistory",
+                    fallback: "Restoring history"
                 ),
                 imageName: "arrow.clockwise",
                 state: .normalCGM
@@ -1369,9 +1396,9 @@ public final class SibionicsCGMManager: CGMManager {
             return warmingUp
                 ? warmupHighlight
                 : SibionicsStatusHighlight(
-                    localizedMessage: String(
-                        localized: "Connecting",
-                        comment: "CGM status: the sensor link is being established"
+                    localizedMessage: SibionicsLocalized.string(
+                        "status.connecting",
+                        fallback: "Connecting"
                     ),
                     imageName: "dot.radiowaves.left.and.right",
                     state: .normalCGM
@@ -1383,9 +1410,9 @@ public final class SibionicsCGMManager: CGMManager {
 
     private static var warmupHighlight: SibionicsStatusHighlight {
         SibionicsStatusHighlight(
-            localizedMessage: String(
-                localized: "Sensor warm-up",
-                comment: "CGM status: the sensor is still warming up"
+            localizedMessage: SibionicsLocalized.string(
+                "status.warmUp",
+                fallback: "Sensor warm-up"
             ),
             imageName: "clock",
             state: .normalCGM

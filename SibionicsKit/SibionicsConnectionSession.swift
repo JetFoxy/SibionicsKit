@@ -294,7 +294,7 @@ public final class SibionicsConnectionSession {
         if expired.contains(where: { $0.kind == .restoreHistory }) {
             deadlines = []
             restoringHistory = false
-            return failConnection("History restore timed out")
+            return failConnection(.historyTimeout)
         }
 
         let next = expired.min { $0.date < $1.date }!
@@ -302,7 +302,7 @@ public final class SibionicsConnectionSession {
 
         switch next.kind {
         case .setup:
-            return failConnection("Connection setup timed out")
+            return failConnection(.setupTimeout)
         case .chineseProbe:
             protocolMode = .v120
             keyGroupIndex = 0
@@ -540,7 +540,7 @@ public final class SibionicsConnectionSession {
         keyGroupIndex += 1
         guard keyGroupIndex < keyGroups.count else {
             keyGroupIndex = 0
-            return failConnection("Authentication failed")
+            return failConnection(.authenticationFailed)
         }
         guard let address = resolvedAddress else { return addressUnavailable() }
         return beginAuthentication(address: address)
@@ -705,7 +705,7 @@ public final class SibionicsConnectionSession {
             : [.publishStatus(.wrongVariant)]
     }
 
-    private func failConnection(_ message: String) -> [SibionicsSessionAction] {
+    private func failConnection(_ failure: SibionicsFailure) -> [SibionicsSessionAction] {
         let delay = backoff.nextDelay()
         reconnectDelay = delay
         deadlines = []
@@ -715,8 +715,9 @@ public final class SibionicsConnectionSession {
         authAccepted = false
         awaitingAuthAccept = false
         arm(.reconnect, after: delay)
-        status = .failed(message)
-        return [.publishStatus(.failed(message)), .disconnect]
+        status = .failed(failure)
+        SibionicsLogger.error("connection failed: \(failure.diagnosticDescription)")
+        return [.publishStatus(.failed(failure)), .disconnect]
     }
 
     // MARK: - Helpers
