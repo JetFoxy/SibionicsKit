@@ -47,6 +47,13 @@ public struct SibionicsLifecycleProgress: DeviceLifecycleProgress, Equatable {
 /// warm-up, and the session is not restoring history. No trend is invented;
 /// `trend` and `trendRate` are always nil.
 ///
+/// **Two start anchors.** Warm-up may use an approximate start — a persisted
+/// unverified start, a reading-derived start, or the clock-filled start of a
+/// confirmed restart whose page carries no event time — because suppressing a
+/// warming sensor's values for an approximately correct window is safer than
+/// publishing them. Lifetime progress and the 22-day reset may only use a start
+/// that came from sensor samples.
+///
 /// Every state write goes through ``mutate(samples:_:)`` (R54), which persists
 /// through LoopKit's `rawState` and appends the page's source samples to the
 /// journal in the same call. The journal directory is created here; the file
@@ -323,7 +330,7 @@ public final class SibionicsCGMManager: CGMManager {
 
     public var cgmLifecycleProgress: DeviceLifecycleProgress? {
         withLock {
-            guard let start = verifiedSessionStart() else { return nil }
+            guard let start = lifetimeAnchor() else { return nil }
 
             let lifetime = state.variant.officialLifetime
             guard lifetime > 0 else { return nil }
@@ -706,22 +713,28 @@ public final class SibionicsCGMManager: CGMManager {
     }
 
     private func isWarmingUp(now: Date) -> Bool {
-        guard let start = verifiedSessionStart() else { return false }
+        // Approximate is enough: never publish a warming sensor's values.
+        guard let start = warmupAnchor() else { return false }
         let age = now.timeIntervalSince(start)
         return age >= 0 && age < Self.warmupDuration
     }
 
     private func hasSensorLife(now: Date) -> Bool {
-        guard let start = verifiedSessionStart() else { return true }
+        guard let start = lifetimeAnchor() else { return true }
         let age = now.timeIntervalSince(start)
         return age < state.variant.expectedLifetime
     }
 
-    /// The start the manager may use as fact: a persisted verified start, or
-    /// one the session derived from an actual reading. A pairing-time
-    /// placeholder stays unverified forever, and an unverified persisted start
-    /// never disables the warm-up gate.
-    private func verifiedSessionStart() -> Date? {
+    /// The approximate start warm-up may use: a verified start when there is
+    /// one, otherwise the unverified start the session or state carries (for
+    /// example, the clock-filled start of a restart whose page has no event
+    /// time). Suppressing for an approximate window is safer than publishing.
+    private func warmupAnchor() -> Date? {
+        lifetimeAnchor() ?? session.sessionStart ?? state.sessionStart
+    }
+
+    /// The start lifetime progress and the reset may use: sensor-derived only.
+    private func lifetimeAnchor() -> Date? {
         if state.sessionStartVerified, let start = state.sessionStart {
             return start
         }
@@ -844,10 +857,9 @@ public final class SibionicsCGMManager: CGMManager {
     /// not measured is no rate.
     func resetDecision(now: Date) -> SibionicsResetPolicy.Decision {
         withLock {
-            guard state.variant == .sibionics2,
-                  state.sessionStartVerified,
-                  let start = state.sessionStart
-            else { return SibionicsResetPolicy.Decision() }
+            guard state.variant == .sibionics2, let start = lifetimeAnchor() else {
+                return SibionicsResetPolicy.Decision()
+            }
 
             let glucose: Float = freshGlucoseForReset(now: now) ?? .nan
             let rate: Float = rateForReset(now: now) ?? .nan

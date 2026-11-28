@@ -282,6 +282,63 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertNil(unverified.cgmLifecycleProgress)
     }
 
+    func testUnverifiedStartStillYieldsNoLifetimeProgress() {
+        let clock = Clock()
+        let (manager, _) = makeManager(
+            clock: clock,
+            start: clock.date.addingTimeInterval(-7 * 24 * 60 * 60),
+            startVerified: false
+        )
+        XCTAssertNil(manager.cgmLifecycleProgress)
+    }
+
+    func testClockFilledRestartStillSuppressesWarmup() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        // Warm the pipeline so the post-restart page has a value to publish.
+        let base = UInt32(clock.date.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 100, baseEventTime: base, entries: entries(count: 10))
+        ))
+        _ = fetch(manager)
+
+        // A confirmed restart whose page carries no event time. The policy
+        // substitutes the phone clock; that start is unverified but is still
+        // the only age estimate available for warm-up.
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: 0, entries: entries(count: 1))
+        ))
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertFalse(manager.session.sessionStartVerified)
+
+        // A usable live page exits the restore. The approx start is "now", so
+        // warm-up must suppress the value; lifetime must stay unknown.
+        let liveBase = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(
+                baseIndex: 6,
+                baseEventTime: liveBase,
+                entries: entries(count: 1, rawTenths: 90, temperatureTenths: 340)
+            )
+        ))
+
+        XCTAssertEqual(manager.session.status, .streaming)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertNil(manager.cgmLifecycleProgress)
+    }
+
     func testPhoneClockStartIsNotMarkedVerified() {
         let clock = Clock()
         let (manager, transport) = makeManager(
