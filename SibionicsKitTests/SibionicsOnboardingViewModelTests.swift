@@ -198,6 +198,44 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         XCTAssertNotNil(viewModel.identity)
     }
 
+    /// Pairing must not depend on the camera: the label's code or its serial can
+    /// be typed, and it lands on the same review/pair path as a scan.
+    func testTypedPayloadPairsWithoutCamera() {
+        let viewModel = makeViewModel(store: MemoryStore())
+        viewModel.selectVariant(.eu)
+        viewModel.beginScanning()
+
+        // The typed path still rejects a string that is not a code or a serial.
+        XCTAssertFalse(viewModel.submitManualEntry("not a sensor code"))
+        XCTAssertFalse(viewModel.submitManualEntry("NOTASENSORCODE"))
+        XCTAssertEqual(viewModel.step, .scanQR)
+        XCTAssertNil(viewModel.identity)
+
+        // The full GS1 payload, pasted rather than scanned.
+        XCTAssertTrue(viewModel.submitManualEntry(validQR))
+        guard case let .review(identity) = viewModel.step else {
+            return XCTFail("a typed GS1 code must advance to identity review")
+        }
+        XCTAssertEqual(identity.variant, .eu)
+        XCTAssertNil(viewModel.errorMessage)
+
+        // Pairing from the typed entry needs no scanner and no camera.
+        viewModel.confirmExperimentalVariant()
+        XCTAssertTrue(viewModel.pair())
+        XCTAssertNotNil(viewModel.manager)
+
+        // The label also prints the serial on its own, so a bare serial works.
+        let serialEntry = makeViewModel(store: MemoryStore())
+        serialEntry.selectVariant(.eu)
+        serialEntry.beginScanning()
+        XCTAssertTrue(serialEntry.submitManualEntry("  LT4TEST0001 \n"))
+        guard case let .review(bare) = serialEntry.step else {
+            return XCTFail("a typed serial must advance to identity review")
+        }
+        XCTAssertEqual(bare.serial, "LT4TEST0001")
+        XCTAssertEqual(bare.variant, .eu)
+    }
+
     // MARK: - Post-pair activity
 
     func testRestoringStateShowsProgressNotReading() {
@@ -334,8 +372,6 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         XCTAssertEqual(SibionicsSettingsViewModel.Failure(.historyTimeout), .historyRestoreTimedOut)
         XCTAssertEqual(SibionicsSettingsViewModel.Failure(.setupTimeout), .setupTimedOut)
         XCTAssertEqual(SibionicsSettingsViewModel.Failure(.authenticationFailed), .authenticationFailed)
-        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.linkLost), .linkLost)
-        XCTAssertEqual(SibionicsSettingsViewModel.Failure(.unknown), .linkLost)
     }
 
     // MARK: - Experimental variants

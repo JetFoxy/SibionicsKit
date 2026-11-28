@@ -1,7 +1,11 @@
 import AVFoundation
 import SwiftUI
 
-/// Live camera view for the sensor's GS1 data-matrix label.
+/// Live camera view for the sensor's GS1 label.
+///
+/// The label is described as a GS1 data matrix and is scanned as one; a QR print
+/// of the same payload is accepted as well (``isSensorLabelSymbol``), because the
+/// kit must not depend on which symbology a package used.
 ///
 /// `onScan` returns whether the payload was accepted. A rejected payload keeps
 /// the session running so a stray code in frame cannot end onboarding; the same
@@ -27,6 +31,12 @@ struct SibionicsQRScannerView: UIViewControllerRepresentable {
 final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onScan: ((String) -> Bool)?
     var onFailure: ((String) -> Void)?
+
+    /// The two symbologies the same GS1 payload is printed as. The package copy
+    /// calls the label a data matrix; a QR print of the same code must work too.
+    static func isSensorLabelSymbol(_ type: AVMetadataObject.ObjectType) -> Bool {
+        type == .qr || type == .dataMatrix
+    }
 
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
@@ -144,7 +154,10 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
         }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
-        output.metadataObjectTypes = [.qr]
+        // The label is described as a GS1 data matrix; some labels are printed as
+        // a QR symbol, and the two share the payload. Accept both, and nothing
+        // else: a code in frame that is neither is not offered to the caller.
+        output.metadataObjectTypes = [.qr, .dataMatrix]
 
         let layer = AVCaptureVideoPreviewLayer(session: session)
         layer.videoGravity = .resizeAspectFill
@@ -160,7 +173,7 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
     ) {
         guard let code = metadataObjects
             .compactMap({ $0 as? AVMetadataMachineReadableCodeObject })
-            .first(where: { $0.type == .qr })?.stringValue
+            .first(where: { Self.isSensorLabelSymbol($0.type) })?.stringValue
         else { return }
 
         if code == rejectedValue, Date().timeIntervalSince(rejectedAt) < rejectedCooldown {

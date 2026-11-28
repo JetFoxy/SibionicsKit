@@ -129,27 +129,57 @@ struct SibionicsSettingsView: View {
 
     @ViewBuilder
     private var resetSection: some View {
-        if let action = viewModel.resetAction {
+        if viewModel.isResetSettingsVisible {
             Section {
-                Button(role: .destructive) {
-                    showsResetConfirmation = true
-                } label: {
-                    Label(action.buttonTitle, systemImage: "arrow.triangle.2.circlepath")
+                Toggle(isOn: automaticResetBinding) {
+                    Text(SibionicsUILocalized.string(
+                        "settings.reset.automatic",
+                        fallback: "Automatic maintenance reset"
+                    ))
                 }
-                if let lastReset = action.lastResetText {
-                    Text(lastReset)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                if viewModel.isResetReminderDue {
+                    Label {
+                        Text(SibionicsUILocalized.string(
+                            "settings.reset.due",
+                            fallback: "The maintenance reset is due."
+                        ))
+                    } icon: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.orange)
+                    }
+                    Button {
+                        viewModel.postponeResetReminder()
+                    } label: {
+                        Text(SibionicsUILocalized.string(
+                            "settings.reset.postpone",
+                            fallback: "Remind me in 2 hours"
+                        ))
+                    }
                 }
-                if let message = viewModel.resetMessage {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                if let action = viewModel.resetAction {
+                    Button(role: .destructive) {
+                        showsResetConfirmation = true
+                    } label: {
+                        Label(action.buttonTitle, systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    if let lastReset = action.lastResetText {
+                        Text(lastReset)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let message = viewModel.resetMessage {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
                 }
             } header: {
                 Text(SibionicsUILocalized.string("settings.section.reset", fallback: "Maintenance reset"))
             } footer: {
-                Text(action.explanation)
+                Text(SibionicsUILocalized.string(
+                    "settings.reset.footer",
+                    fallback: "Off by default. When on, this is the same maintenance reset the vendor app performs: it restarts the sensor's wear cycle, and wearing the sensor past its official lifetime is unofficial and not supported by the manufacturer. The reset is only sent automatically when your glucose is steady and in range; if the wear runs past its expected end the kit shows a warning instead of writing on its own."
+                ))
             }
         }
     }
@@ -225,6 +255,13 @@ struct SibionicsSettingsView: View {
             ?? SibionicsUILocalized.string("settings.reset.title", fallback: "Reset the sensor?")
     }
 
+    private var automaticResetBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.isAutomaticResetEnabled },
+            set: { viewModel.setAutomaticResetEnabled($0) }
+        )
+    }
+
     private var resetExplanation: String {
         viewModel.resetAction?.explanation
             ?? SibionicsUILocalized.string(
@@ -233,7 +270,8 @@ struct SibionicsSettingsView: View {
             )
     }
 
-    private var disclaimer: some View {        Text(SibionicsUILocalized.string(
+    private var disclaimer: some View {
+        Text(SibionicsUILocalized.string(
             "onboarding.disclaimer",
             fallback: "SibionicsKit is unofficial and is not affiliated with SiBionics. It makes no accuracy claim. Readings feed an automated insulin delivery system, so keep a working alternative available."
         ))

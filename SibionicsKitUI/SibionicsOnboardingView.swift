@@ -7,12 +7,16 @@ import SwiftUI
 /// The pairing wizard and the post-pair status screen.
 ///
 /// Order is fixed (R62): model, QR, identity, pairing, then warm-up or a
-/// restoring-history progress. The view holds no state of its own; every
-/// transition is a published fact on ``SibionicsSettingsViewModel``.
+/// restoring-history progress. Every transition is a published fact on
+/// ``SibionicsSettingsViewModel``; the only local state is the manual-entry text,
+/// which never leaves the scanner screen.
 struct SibionicsOnboardingView: View {
     @ObservedObject var viewModel: SibionicsSettingsViewModel
     let didFinish: () -> Void
     let didCancel: () -> Void
+
+    /// The typed serial or pasted GS1 code, for a camera that cannot be used.
+    @State private var manualEntry = ""
 
     var body: some View {
         content
@@ -239,6 +243,8 @@ struct SibionicsOnboardingView: View {
                         .padding(.horizontal)
                 }
 
+                manualEntryBox
+
                 Button {
                     viewModel.returnToVariantSelection()
                 } label: {
@@ -251,6 +257,53 @@ struct SibionicsOnboardingView: View {
                 .tint(.white)
             }
             .padding(.bottom, 28)
+        }
+    }
+
+    /// The typed fallback: the same intake path as a scanned code, so pairing
+    /// never depends on the camera.
+    private var manualEntryBox: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(SibionicsUILocalized.string(
+                "onboarding.scanner.manualHint",
+                fallback: "Camera not working? Type the serial or paste the full code from the label."
+            ))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                TextField(
+                    SibionicsUILocalized.string(
+                        "onboarding.scanner.manualPlaceholder",
+                        fallback: "Serial or full code"
+                    ),
+                    text: $manualEntry
+                )
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(submitManualEntry)
+
+                Button {
+                    submitManualEntry()
+                } label: {
+                    Text(SibionicsUILocalized.string(
+                        "onboarding.scanner.manualButton",
+                        fallback: "Use code"
+                    ))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(manualEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal)
+    }
+
+    private func submitManualEntry() {
+        if viewModel.submitManualEntry(manualEntry) {
+            manualEntry = ""
         }
     }
 

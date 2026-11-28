@@ -272,6 +272,52 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
         XCTAssertNil(makeViewModel(nil).resetAction)
     }
 
+    /// The automatic reset is off for a fresh SIBIONICS2 sensor and is only
+    /// enabled by an explicit, persisted choice from this screen.
+    func testAutomaticResetDefaultsOffAndNeedsAToggle() throws {
+        let start = clock.date.addingTimeInterval(-Self.day)
+        let stress = makeViewModel(makeManager(
+            variant: .sibionics2,
+            sessionStart: start,
+            sessionStartVerified: true
+        ))
+
+        XCTAssertTrue(stress.isResetSettingsVisible)
+        XCTAssertFalse(stress.isAutomaticResetEnabled)
+        XCTAssertNil(stress.resetAction, "no manual reset while the policy is off")
+        XCTAssertEqual(
+            stress.manager?.currentState.autoResetDays,
+            SibionicsResetPolicy.disabledDays
+        )
+
+        stress.setAutomaticResetEnabled(true)
+        XCTAssertTrue(stress.isAutomaticResetEnabled)
+        XCTAssertEqual(
+            stress.manager?.currentState.autoResetDays,
+            SibionicsResetPolicy.enabledDays
+        )
+        XCTAssertNotNil(stress.resetAction)
+
+        let relaunched = makeViewModel(stress.manager)
+        XCTAssertTrue(relaunched.isAutomaticResetEnabled, "the choice is persisted in the state")
+
+        stress.setAutomaticResetEnabled(false)
+        XCTAssertFalse(stress.isAutomaticResetEnabled)
+        XCTAssertEqual(
+            stress.manager?.currentState.autoResetDays,
+            SibionicsResetPolicy.disabledDays
+        )
+        XCTAssertNil(stress.resetAction)
+
+        // Only SIBIONICS2 has the controls; a forged enable cannot appear on
+        // another variant.
+        let eu = makeViewModel(makeManager(variant: .eu))
+        XCTAssertFalse(eu.isResetSettingsVisible)
+        eu.setAutomaticResetEnabled(true)
+        XCTAssertFalse(eu.isAutomaticResetEnabled)
+        XCTAssertEqual(eu.manager?.currentState.autoResetDays, SibionicsResetPolicy.disabledDays)
+    }
+
     // MARK: - Identity hygiene and the UI bundle
 
     func testSettingsShowsSerialButDiagnosticsHashIt() throws {

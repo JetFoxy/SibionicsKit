@@ -224,24 +224,67 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     /// identity (R62).
     @discardableResult
     public func submitQR(_ raw: String) -> Bool {
+        intake(raw, allowPlainSerial: false)
+    }
+
+    /// Accept a typed or pasted code when the camera cannot be used.
+    ///
+    /// The full GS1 string is handled exactly like a scanned one. The label also
+    /// prints the serial on its own, so a bare 10-20 character alphanumeric
+    /// serial is accepted too; that is the only extra shape a label offers, and
+    /// it still goes through ``SibionicsQR/identity(raw:variant:bleName:)`` and
+    /// lands on the same review step. Pairing therefore never depends on the
+    /// camera.
+    @discardableResult
+    public func submitManualEntry(_ raw: String) -> Bool {
+        intake(raw, allowPlainSerial: true)
+    }
+
+    private func intake(_ raw: String, allowPlainSerial: Bool) -> Bool {
         guard step == .scanQR else { return false }
 
-        guard let parsed = SibionicsQR.parse(raw),
-              !parsed.gtin.isEmpty,
-              let identity = SibionicsQR.identity(
-                  raw: raw,
-                  variant: selectedVariant,
-                  bleName: ""
-              )
-        else {
-            errorMessage = Self.rejectedQRMessage(for: raw)
-            return false
+        if let parsed = SibionicsQR.parse(raw),
+           !parsed.gtin.isEmpty,
+           let identity = SibionicsQR.identity(
+               raw: raw,
+               variant: selectedVariant,
+               bleName: ""
+           ) {
+            accept(identity)
+            return true
         }
 
+        if allowPlainSerial, let identity = Self.plainSerialIdentity(raw, variant: selectedVariant) {
+            accept(identity)
+            return true
+        }
+
+        errorMessage = Self.rejectedQRMessage(for: raw)
+        return false
+    }
+
+    private func accept(_ identity: SibionicsIdentity) {
         self.identity = identity
         errorMessage = nil
         step = .review(identity)
-        return true
+    }
+
+    /// A bare serial as printed on the label: letters and digits only, at least
+    /// one of each (every label's serial mixes them), the length range
+    /// ``SibionicsQR`` treats as a serial, and not a GS1 field prefix typed
+    /// without the rest of its element string.
+    private static func plainSerialIdentity(
+        _ raw: String,
+        variant: SibionicsVariant
+    ) -> SibionicsIdentity? {
+        let serial = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (10...20).contains(serial.count),
+              serial.allSatisfy({ $0.isLetter || $0.isNumber }),
+              serial.contains(where: \.isLetter),
+              serial.contains(where: \.isNumber),
+              !serial.hasPrefix("01")
+        else { return nil }
+        return SibionicsQR.identity(raw: serial, variant: variant, bleName: "")
     }
 
     private static func rejectedQRMessage(for raw: String) -> String {
@@ -674,6 +717,38 @@ public extension SibionicsSettingsViewModel {
             )
         }
         return sent
+    }
+
+    /// Whether the reset controls exist at all: only SIBIONICS2 has a reset path.
+    var isResetSettingsVisible: Bool {
+        manager?.currentState.variant == .sibionics2
+    }
+
+    /// Whether the automatic maintenance reset is on. A fresh SIBIONICS2 state
+    /// starts disabled, so this is false until the user turns it on.
+    var isAutomaticResetEnabled: Bool {
+        manager?.isAutomaticResetEnabled ?? false
+    }
+
+    /// Persist the user's choice. With the reset off nothing irreversible can
+    /// happen; with it on the policy's reminder and comfort gate take over.
+    func setAutomaticResetEnabled(_ enabled: Bool) {
+        guard let manager, isResetSettingsVisible else { return }
+        manager.setAutomaticResetEnabled(enabled)
+        refresh()
+    }
+
+    /// Whether the manager wants the user reminded that the reset is due.
+    var isResetReminderDue: Bool {
+        manager?.isResetReminderDue ?? false
+    }
+
+    /// Move the reminder two hours out. Returns false when nothing was due.
+    @discardableResult
+    func postponeResetReminder() -> Bool {
+        guard let manager, manager.postponeResetReminder() else { return false }
+        refresh()
+        return true
     }
 
     // MARK: Diagnostics
