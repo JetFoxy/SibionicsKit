@@ -68,13 +68,14 @@ final class SibionicsFramingTests: XCTestCase {
         XCTAssertEqual(SibionicsFraming.aa55(command: 0x10, payload: []), [0xAA, 0x55, 0x10, 0xF1])
     }
 
-    /// The Kotlin `buildChineseDataRequest` known-good packet (index 0, zero
-    /// MAC) is reproduced byte for byte by the framing helper.
+    /// Kotlin `buildChineseDataRequest` clamps the index to at least 1
+    /// (`max(lastIndex, 1)`), so `lastIndex: 0` emits `01 00`, not `00 00`.
+    /// Sum of `AA + 55 + 07 + 01` is `0x07` modulo 256, so the checksum is
+    /// `0x100 - 0x07 = 0xF9`. The remaining 14 payload bytes stay zero.
     func testAA55DataRequestFrameMatchesKotlin() {
-        let payload = [UInt8](repeating: 0, count: 16)
-        let expected: [UInt8] = [0xAA, 0x55, 0x07]
-            + payload
-            + [0xFA] // checksum of AA + 55 + 07
+        var payload = [UInt8](repeating: 0, count: 16)
+        payload[0] = 0x01
+        let expected: [UInt8] = [0xAA, 0x55, 0x07] + payload + [0xF9]
         XCTAssertEqual(SibionicsFraming.aa55(command: 0x07, payload: payload), expected)
     }
 

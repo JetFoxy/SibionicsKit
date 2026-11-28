@@ -36,7 +36,8 @@ public struct SibionicsReading: Equatable, Sendable {
 }
 
 /// A decoded plaintext frame. There is deliberately no partial-reading case: a
-/// frame that fails framing, checksum or length is `.corrupted`.
+/// frame that fails framing, checksum or length, or that carries an unhandled
+/// command, is `.corrupted`.
 public enum SibionicsEvent: Equatable {
     case authAccepted, timeSyncNeeded, dataRequested, streamingReady
     case glucoseData([SibionicsReading]), corrupted
@@ -44,10 +45,16 @@ public enum SibionicsEvent: Equatable {
 
 /// Decodes plaintext `AA 55` frames into events.
 ///
-/// The four handshake opcodes are shared with the V120 family, whose decrypted
-/// plaintext is `[length, opcode, body..., checksum]`; once the length prefix is
-/// replaced by the `AA 55` header, `opcode` becomes the frame command and
-/// `body` the payload. Opcode `0x08` doubles as the V120 glucose opcode, so a
+/// The real `AA 55` wire family emits only `0x07` (data-request echo), `0x09`
+/// (data response) and `0x10` (reset); V120 traffic is RC4-encrypted and
+/// length-prefixed. The `0x01`/`0x03`/`0x07`/`0x08` handshake branches and the
+/// `0x08` V120 entry branch therefore decode an `AA 55`-wrapped test envelope:
+/// unit-test inputs that preserve the V120 plaintext bodies so the entry layout
+/// can be pinned without crypto. They are not wire-verified `AA 55` traffic.
+/// The real V120 entry point (RC4 decrypt, then the `[length, opcode]` prefix)
+/// belongs to the transport and decoder tasks.
+///
+/// Within that envelope, opcode `0x08` doubles as the V120 glucose opcode, so a
 /// two-byte payload (the V120 handshake body) means `streamingReady` and a
 /// seven-byte-or-longer payload means glucose data, matching the baseline's
 /// "5-byte frame vs. longer frame" test.
