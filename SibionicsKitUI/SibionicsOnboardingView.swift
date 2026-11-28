@@ -21,63 +21,63 @@ struct SibionicsOnboardingView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if viewModel.step != .progress {
-                        Button(String(
-                            localized: "Cancel",
-                            comment: "Onboarding toolbar: leave pairing before it starts"
+                        Button(SibionicsUILocalized.string(
+                            "onboarding.cancel",
+                            fallback: "Cancel"
                         ), action: didCancel)
                     }
                 }
                 if viewModel.step == .progress {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(String(
-                            localized: "Done",
-                            comment: "Onboarding toolbar: finish after pairing"
+                        Button(SibionicsUILocalized.string(
+                            "onboarding.done",
+                            fallback: "Done"
                         ), action: didFinish)
                     }
                 }
             }
             .alert(
-                String(
-                    localized: "Restore sensor history",
-                    comment: "Upgrade notice title: the sensor's history must be replayed"
+                SibionicsUILocalized.string(
+                    "onboarding.upgrade.title",
+                    fallback: "Restore sensor history"
                 ),
                 isPresented: upgradeNoticeBinding
             ) {
-                Button(String(
-                    localized: "Restore history",
-                    comment: "Upgrade notice button: acknowledge and start the replay"
+                Button(SibionicsUILocalized.string(
+                    "onboarding.upgrade.button",
+                    fallback: "Restore history"
                 )) {
                     viewModel.acknowledgeUpgradeNotice()
                 }
             } message: {
-                Text(String(
-                    localized: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes.",
-                    comment: "Upgrade notice: explains why calibration points are dropped and history is replayed"
+                Text(SibionicsUILocalized.string(
+                    "onboarding.upgrade.message",
+                    fallback: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes."
                 ))
             }
             .confirmationDialog(
-                String(
-                    localized: "Experimental sensor model",
-                    comment: "Experimental confirmation: dialog title"
+                SibionicsUILocalized.string(
+                    "onboarding.experimental.title",
+                    fallback: "Experimental sensor model"
                 ),
                 isPresented: $viewModel.showsExperimentalConfirmation,
                 titleVisibility: .visible
             ) {
-                Button(String(
-                    localized: "Pair anyway",
-                    comment: "Experimental confirmation: proceed despite the missing hardware validation"
+                Button(SibionicsUILocalized.string(
+                    "onboarding.experimental.pairAnyway",
+                    fallback: "Pair anyway"
                 ), role: .destructive) {
                     viewModel.confirmExperimentalVariant()
                     viewModel.pair()
                 }
-                Button(String(
-                    localized: "Cancel",
-                    comment: "Experimental confirmation: do not pair"
+                Button(SibionicsUILocalized.string(
+                    "onboarding.cancel",
+                    fallback: "Cancel"
                 ), role: .cancel) {}
             } message: {
-                Text(String(
-                    localized: "This model has not been tested on real hardware. It may not produce readings. Only pair it if you have a working alternative.",
-                    comment: "Experimental confirmation: the consequence of pairing an unverified model"
+                Text(SibionicsUILocalized.string(
+                    "onboarding.experimental.message",
+                    fallback: "This model has not been tested on real hardware. It may not produce readings. Only pair it if you have a working alternative."
                 ))
             }
             .onAppear { viewModel.refresh() }
@@ -94,24 +94,24 @@ struct SibionicsOnboardingView: View {
     private var navigationTitle: String {
         switch viewModel.step {
         case .chooseVariant:
-            return String(
-                localized: "Add Sensor",
-                comment: "Onboarding title: sensor model selection"
+            return SibionicsUILocalized.string(
+                "onboarding.title.add",
+                fallback: "Add Sensor"
             )
         case .scanQR:
-            return String(
-                localized: "Scan Sensor",
-                comment: "Onboarding title: QR scanner"
+            return SibionicsUILocalized.string(
+                "onboarding.title.scan",
+                fallback: "Scan Sensor"
             )
         case .review:
-            return String(
-                localized: "Confirm Sensor",
-                comment: "Onboarding title: identity review"
+            return SibionicsUILocalized.string(
+                "onboarding.title.review",
+                fallback: "Confirm Sensor"
             )
         case .progress:
-            return String(
-                localized: "Sensor",
-                comment: "Onboarding title: post-pair progress"
+            return SibionicsUILocalized.string(
+                "onboarding.title.progress",
+                fallback: "Sensor"
             )
         }
     }
@@ -141,17 +141,17 @@ struct SibionicsOnboardingView: View {
     private var variantSection: some View {
         List {
             Section {
-                Text(String(
-                    localized: "Choose the sensor model printed on the package. If the model is wrong, the sensor will not answer and setup must be repeated.",
-                    comment: "Onboarding: explains the model choice"
+                Text(SibionicsUILocalized.string(
+                    "onboarding.variant.explainer",
+                    fallback: "Choose the sensor model printed on the package. If the model is wrong, the sensor will not answer and setup must be repeated."
                 ))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             }
 
-            Section(String(
-                localized: "Sensor model",
-                comment: "Onboarding: section title for the model picker"
+            Section(SibionicsUILocalized.string(
+                "onboarding.variant.section",
+                fallback: "Sensor model"
             )) {
                 ForEach(SibionicsVariant.allCases, id: \.rawValue) { variant in
                     Button {
@@ -162,9 +162,9 @@ struct SibionicsOnboardingView: View {
                                 Text(variant.displayName)
                                     .foregroundStyle(.primary)
                                 if !variant.isHardwareVerified {
-                                    Text(String(
-                                        localized: "Experimental — not tested on real hardware",
-                                        comment: "Onboarding: model row badge for an unverified variant"
+                                    Text(SibionicsUILocalized.string(
+                                        "onboarding.variant.experimental",
+                                        fallback: "Experimental — not tested on real hardware"
                                     ))
                                     .font(.caption)
                                     .foregroundStyle(.orange)
@@ -188,9 +188,9 @@ struct SibionicsOnboardingView: View {
                     viewModel.beginScanning()
                 } label: {
                     Label(
-                        String(
-                            localized: "Scan sensor label",
-                            comment: "Onboarding: continue from model choice to the QR scanner"
+                        SibionicsUILocalized.string(
+                            "onboarding.variant.scan",
+                            fallback: "Scan sensor label"
                         ),
                         systemImage: "qrcode.viewfinder"
                     )
@@ -219,9 +219,9 @@ struct SibionicsOnboardingView: View {
             .ignoresSafeArea()
 
             VStack(spacing: 12) {
-                Text(String(
-                    localized: "Scan the GS1 data-matrix on the sensor package.",
-                    comment: "Onboarding: scanner instruction"
+                Text(SibionicsUILocalized.string(
+                    "onboarding.scanner.instruction",
+                    fallback: "Scan the GS1 data-matrix on the sensor package."
                 ))
                 .font(.headline)
                 .multilineTextAlignment(.center)
@@ -242,9 +242,9 @@ struct SibionicsOnboardingView: View {
                 Button {
                     viewModel.returnToVariantSelection()
                 } label: {
-                    Text(String(
-                        localized: "Choose another model",
-                        comment: "Onboarding: leave the scanner and change the model"
+                    Text(SibionicsUILocalized.string(
+                        "onboarding.scanner.chooseAnother",
+                        fallback: "Choose another model"
                     ))
                 }
                 .buttonStyle(.bordered)
@@ -258,26 +258,38 @@ struct SibionicsOnboardingView: View {
 
     private func reviewSection(_ identity: SibionicsIdentity) -> some View {
         List {
-            Section(String(
-                localized: "Sensor",
-                comment: "Onboarding review: section title for the scanned identity"
+            Section(SibionicsUILocalized.string(
+                "onboarding.review.section",
+                fallback: "Sensor"
             )) {
                 identityRow(
-                    String(localized: "Model", comment: "Onboarding review: sensor model row"),
+                    SibionicsUILocalized.string(
+                        "onboarding.review.model",
+                        fallback: "Model"
+                    ),
                     value: identity.variant.displayName
                 )
                 identityRow(
-                    String(localized: "Sensor", comment: "Onboarding review: sensor serial row"),
+                    SibionicsUILocalized.string(
+                        "onboarding.review.serial",
+                        fallback: "Sensor"
+                    ),
                     value: identity.serial
                 )
                 if !identity.batch.isEmpty {
                     identityRow(
-                        String(localized: "Batch", comment: "Onboarding review: sensor batch row"),
+                        SibionicsUILocalized.string(
+                            "onboarding.review.batch",
+                            fallback: "Batch"
+                        ),
                         value: identity.batch
                     )
                 }
                 identityRow(
-                    String(localized: "Short code", comment: "Onboarding review: derived short code row"),
+                    SibionicsUILocalized.string(
+                        "onboarding.review.shortCode",
+                        fallback: "Short code"
+                    ),
                     value: identity.shortCode
                 )
             }
@@ -285,9 +297,9 @@ struct SibionicsOnboardingView: View {
             if !identity.variant.isHardwareVerified, !viewModel.isExperimentalConfirmed {
                 Section {
                     Label {
-                        Text(String(
-                            localized: "This model is experimental and has not been tested on real hardware. Confirm before pairing.",
-                            comment: "Onboarding review: experimental warning before pairing"
+                        Text(SibionicsUILocalized.string(
+                            "onboarding.review.experimentalWarning",
+                            fallback: "This model is experimental and has not been tested on real hardware. Confirm before pairing."
                         ))
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -301,17 +313,20 @@ struct SibionicsOnboardingView: View {
                     viewModel.pair()
                 } label: {
                     Label(
-                        String(
-                            localized: "Pair sensor",
-                            comment: "Onboarding review: create the CGM manager"
+                        SibionicsUILocalized.string(
+                            "onboarding.review.pair",
+                            fallback: "Pair sensor"
                         ),
                         systemImage: "link"
                     )
                 }
             } footer: {
                 Text(String(
-                    localized: "Warm-up takes about \(warmupHours) hours. Readings are not available until it ends.",
-                    comment: "Onboarding review: what happens after pairing"
+                    format: SibionicsUILocalized.string(
+                        "onboarding.review.warmup",
+                        fallback: "Warm-up takes about %ld hours. Readings are not available until it ends."
+                    ),
+                    warmupHours
                 ))
             }
 
@@ -340,22 +355,22 @@ struct SibionicsOnboardingView: View {
                 switch viewModel.activity {
                 case .connecting, .none:
                     progressRow(
-                        title: String(
-                            localized: "Connecting to the sensor…",
-                            comment: "Post-pair status: link is being established"
+                        title: SibionicsUILocalized.string(
+                            "onboarding.status.connecting",
+                            fallback: "Connecting to the sensor…"
                         ),
-                        detail: String(
-                            localized: "Keep the app open and the sensor nearby.",
-                            comment: "Post-pair status: instruction while connecting"
+                        detail: SibionicsUILocalized.string(
+                            "onboarding.status.keepNearby",
+                            fallback: "Keep the app open and the sensor nearby."
                         ),
                         value: nil
                     )
                 case let .warmUp(endsAt):
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         progressRow(
-                            title: String(
-                                localized: "Sensor warm-up",
-                                comment: "Post-pair status: the vendor warm-up is running"
+                            title: SibionicsUILocalized.string(
+                                "onboarding.status.warmUp",
+                                fallback: "Sensor warm-up"
                             ),
                             detail: warmupDetail(endsAt: endsAt, now: context.date),
                             value: endsAt.map { warmupFraction(endsAt: $0, now: context.date) }
@@ -363,27 +378,27 @@ struct SibionicsOnboardingView: View {
                     }
                 case let .restoringHistory(progress):
                     progressRow(
-                        title: String(
-                            localized: "Restoring history",
-                            comment: "Post-pair status: history replay in progress"
+                        title: SibionicsUILocalized.string(
+                            "onboarding.status.restoring",
+                            fallback: "Restoring history"
                         ),
-                        detail: String(
-                            localized: "The sensor's stored history is downloading. No readings are shown until this finishes. You can close this screen; the restore continues.",
-                            comment: "Post-pair status: explains why no reading is visible during the replay"
+                        detail: SibionicsUILocalized.string(
+                            "onboarding.status.restoringDetail",
+                            fallback: "The sensor's stored history is downloading. No readings are shown until this finishes. You can close this screen; the restore continues."
                         ),
                         value: progress
                     )
                 case .ready:
                     Label {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(String(
-                                localized: "Sensor connected",
-                                comment: "Post-pair status: the manager is ready"
+                            Text(SibionicsUILocalized.string(
+                                "onboarding.status.ready",
+                                fallback: "Sensor connected"
                             ))
                             .font(.headline)
-                            Text(String(
-                                localized: "Readings will appear in Trio as they arrive.",
-                                comment: "Post-pair status: what happens next"
+                            Text(SibionicsUILocalized.string(
+                                "onboarding.status.readyDetail",
+                                fallback: "Readings will appear in Trio as they arrive."
                             ))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -395,9 +410,9 @@ struct SibionicsOnboardingView: View {
                 case let .failed(failure):
                     Label {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(String(
-                                localized: "The sensor could not start",
-                                comment: "Post-pair status: failure title"
+                            Text(SibionicsUILocalized.string(
+                                "onboarding.status.failed",
+                                fallback: "The sensor could not start"
                             ))
                             .font(.headline)
                             Text(failure.message)
@@ -417,9 +432,9 @@ struct SibionicsOnboardingView: View {
                         viewModel.acknowledgeUpgradeNotice()
                     } label: {
                         Label(
-                            String(
-                                localized: "Restore sensor history",
-                                comment: "Post-pair action: start the upgrade replay"
+                            SibionicsUILocalized.string(
+                                "onboarding.status.restoreHistory",
+                                fallback: "Restore sensor history"
                             ),
                             systemImage: "arrow.clockwise"
                         )
@@ -468,28 +483,34 @@ struct SibionicsOnboardingView: View {
     private func warmupDetail(endsAt: Date?, now: Date) -> String {
         guard let endsAt else {
             return String(
-                localized: "Readings start after the warm-up (about \(warmupHours) hours).",
-                comment: "Post-pair status: warm-up without a known end time"
+                format: SibionicsUILocalized.string(
+                    "onboarding.status.warmupNoEnd",
+                    fallback: "Readings start after the warm-up (about %ld hours)."
+                ),
+                warmupHours
             )
         }
         let remaining = max(endsAt.timeIntervalSince(now), 0)
         let minutes = Int((remaining / 60).rounded(.up))
         if minutes <= 0 {
-            return String(
-                localized: "Warm-up is finishing. Readings will appear shortly.",
-                comment: "Post-pair status: warm-up end reached"
+            return SibionicsUILocalized.string(
+                "onboarding.status.warmupFinishing",
+                fallback: "Warm-up is finishing. Readings will appear shortly."
             )
         }
         return String(
-            localized: "About \(minutes) minutes of warm-up remain. Readings start after that.",
-            comment: "Post-pair status: warm-up countdown, minutes is a whole number"
+            format: SibionicsUILocalized.string(
+                "onboarding.status.warmupMinutes",
+                fallback: "About %ld minutes of warm-up remain. Readings start after that."
+            ),
+            minutes
         )
     }
 
     private var unofficialFooter: some View {
-        Text(String(
-            localized: "SibionicsKit is unofficial and is not affiliated with SiBionics. It makes no accuracy claim. Readings feed an automated insulin delivery system, so keep a working alternative available.",
-            comment: "Onboarding: unofficial and unaffiliated disclaimer"
+        Text(SibionicsUILocalized.string(
+            "onboarding.disclaimer",
+            fallback: "SibionicsKit is unofficial and is not affiliated with SiBionics. It makes no accuracy claim. Readings feed an automated insulin delivery system, so keep a working alternative available."
         ))
         .font(.caption)
         .foregroundStyle(.secondary)

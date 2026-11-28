@@ -69,9 +69,9 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
         // A host without the key is killed by iOS the moment the camera is
         // requested; fail with a message instead of crashing.
         guard Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") != nil else {
-            fail(String(
-                localized: "This app is missing the camera permission description it needs to scan. Add NSCameraUsageDescription to the app's Info.plist.",
-                comment: "Onboarding error: the host app has no camera usage description"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.missingUsage",
+                fallback: "This app is missing the camera permission description it needs to scan. Add NSCameraUsageDescription to the app's Info.plist."
             ))
             return
         }
@@ -83,9 +83,9 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
                     guard granted else {
-                        self?.fail(String(
-                            localized: "Camera access was declined. Grant it in Settings to scan the sensor label.",
-                            comment: "Onboarding error: the user declined camera access just now"
+                        self?.fail(SibionicsUILocalized.string(
+                            "onboarding.camera.declined",
+                            fallback: "Camera access was declined. Grant it in Settings to scan the sensor label."
                         ))
                         return
                     }
@@ -94,19 +94,19 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
                 }
             }
         case .denied:
-            fail(String(
-                localized: "Camera access is off for this app. Turn it on in Settings › Privacy › Camera to scan the sensor label.",
-                comment: "Onboarding error: camera access was denied earlier"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.denied",
+                fallback: "Camera access is off for this app. Turn it on in Settings › Privacy › Camera to scan the sensor label."
             ))
         case .restricted:
-            fail(String(
-                localized: "This device does not allow camera access.",
-                comment: "Onboarding error: camera access is restricted by policy"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.restricted",
+                fallback: "This device does not allow camera access."
             ))
         @unknown default:
-            fail(String(
-                localized: "The camera is unavailable.",
-                comment: "Onboarding error: unknown camera authorization state"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.unavailable",
+                fallback: "The camera is unavailable."
             ))
         }
     }
@@ -119,16 +119,16 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
 
     private func setUpSession() {
         guard let device = AVCaptureDevice.default(for: .video) else {
-            fail(String(
-                localized: "No camera is available on this device.",
-                comment: "Onboarding error: the device has no camera"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.missing",
+                fallback: "No camera is available on this device."
             ))
             return
         }
         guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
-            fail(String(
-                localized: "The camera could not be started.",
-                comment: "Onboarding error: camera input could not be created"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.failed",
+                fallback: "The camera could not be started."
             ))
             return
         }
@@ -136,9 +136,9 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
 
         let output = AVCaptureMetadataOutput()
         guard session.canAddOutput(output) else {
-            fail(String(
-                localized: "The camera could not be started.",
-                comment: "Onboarding error: camera metadata output could not be created"
+            fail(SibionicsUILocalized.string(
+                "onboarding.camera.failed",
+                fallback: "The camera could not be started."
             ))
             return
         }

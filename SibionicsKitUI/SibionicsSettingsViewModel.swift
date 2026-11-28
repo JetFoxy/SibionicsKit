@@ -89,34 +89,34 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         public var message: String {
             switch self {
             case .wrongVariant:
-                return String(
-                    localized: "The sensor is not answering as the selected model. Re-run setup with the model printed on the package.",
-                    comment: "Post-pair failure: the sensor answered with another model's protocol"
+                return SibionicsUILocalized.string(
+                    "onboarding.failure.wrongVariant",
+                    fallback: "The sensor is not answering as the selected model. Re-run setup with the model printed on the package."
                 )
             case .addressUnavailable:
-                return String(
-                    localized: "The sensor's Bluetooth address could not be read. Keep the sensor nearby and try again.",
-                    comment: "Post-pair failure: the sensor's BLE address could not be resolved"
+                return SibionicsUILocalized.string(
+                    "onboarding.failure.addressUnavailable",
+                    fallback: "The sensor's Bluetooth address could not be read. Keep the sensor nearby and try again."
                 )
             case .historyRestoreTimedOut:
-                return String(
-                    localized: "History restore timed out. Readings resume when the sensor's stored data is available.",
-                    comment: "Post-pair failure: the history transfer exceeded its window"
+                return SibionicsUILocalized.string(
+                    "onboarding.failure.historyRestoreTimedOut",
+                    fallback: "History restore timed out. Readings resume when the sensor's stored data is available."
                 )
             case .setupTimedOut:
-                return String(
-                    localized: "Connection setup timed out. Move closer to the sensor and try again.",
-                    comment: "Post-pair failure: the setup window expired before the sensor answered"
+                return SibionicsUILocalized.string(
+                    "onboarding.failure.setupTimedOut",
+                    fallback: "Connection setup timed out. Move closer to the sensor and try again."
                 )
             case .authenticationFailed:
-                return String(
-                    localized: "The sensor rejected the connection. Check the sensor model and try again.",
-                    comment: "Post-pair failure: the sensor rejected authentication"
+                return SibionicsUILocalized.string(
+                    "onboarding.failure.authenticationFailed",
+                    fallback: "The sensor rejected the connection. Check the sensor model and try again."
                 )
             case .linkLost:
-                return String(
-                    localized: "The sensor link was lost. The app will keep trying.",
-                    comment: "Post-pair failure: a sensor link dropped"
+                return SibionicsUILocalized.string(
+                    "onboarding.failure.linkLost",
+                    fallback: "The sensor link was lost. The app will keep trying."
                 )
             }
         }
@@ -143,6 +143,9 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     /// view presents a confirmation dialog from this flag.
     @Published public var showsExperimentalConfirmation = false
     @Published public private(set) var needsUpgradeNotice = false
+    /// Why a manual reset did not go out. The manager's comfort gate has the
+    /// last word, so a tapped reset can legitimately write nothing.
+    @Published public private(set) var resetMessage: String?
     @Published public private(set) var manager: SibionicsCGMManager?
 
     public let store: SibionicsOnboardingStore
@@ -253,20 +256,20 @@ public final class SibionicsSettingsViewModel: ObservableObject {
             .filter { $0.isLetter || $0.isNumber || $0 == "\u{1D}" }
 
         if cleaned.contains("0697283164") {
-            return String(
-                localized: "This SiBionics sensor code is incomplete or damaged. Scan the label again.",
-                comment: "Onboarding error: a SiBionics QR payload that did not fully parse"
+            return SibionicsUILocalized.string(
+                "onboarding.error.qrIncomplete",
+                fallback: "This SiBionics sensor code is incomplete or damaged. Scan the label again."
             )
         }
         if hasGS1Header(cleaned) {
-            return String(
-                localized: "This is a GS1 label, but not a SiBionics sensor code. Check that you scanned the sensor's own label.",
-                comment: "Onboarding error: a GS1 label from another product"
+            return SibionicsUILocalized.string(
+                "onboarding.error.foreignGS1",
+                fallback: "This is a GS1 label, but not a SiBionics sensor code. Check that you scanned the sensor's own label."
             )
         }
-        return String(
-            localized: "That code is not a SiBionics sensor code. Scan the data-matrix label on the sensor package.",
-            comment: "Onboarding error: the scanned text is not a sensor code at all"
+        return SibionicsUILocalized.string(
+            "onboarding.error.notSensorCode",
+            fallback: "That code is not a SiBionics sensor code. Scan the data-matrix label on the sensor package."
         )
     }
 
@@ -299,9 +302,9 @@ public final class SibionicsSettingsViewModel: ObservableObject {
 
         guard identity.variant.isHardwareVerified || isExperimentalConfirmed else {
             showsExperimentalConfirmation = true
-            errorMessage = String(
-                localized: "This sensor model is experimental. Confirm that you understand the risk before pairing.",
-                comment: "Onboarding error: pairing an unverified sensor model without confirmation"
+            errorMessage = SibionicsUILocalized.string(
+                "onboarding.error.experimentalConfirmation",
+                fallback: "This sensor model is experimental. Confirm that you understand the risk before pairing."
             )
             return false
         }
@@ -412,5 +415,446 @@ public final class SibionicsSettingsViewModel: ObservableObject {
                 onChange()
             }
         }
+    }
+}
+
+// MARK: - Settings screen
+
+/// The settings screen's facts, all derived from the manager's persisted state
+/// and the kit's own constants.
+///
+/// Nothing here is estimated: a field the kit cannot read is
+/// ``SettingsValue/unavailable`` (battery, R66), and a start the sensor never
+/// confirmed is ``SettingsValue/unknown`` rather than a date (R67). Age and
+/// lifetime use the variant's **official** lifetime only; the longer expected
+/// lifetime is not a number this screen may show.
+public extension SibionicsSettingsViewModel {
+    /// One settings value. The two absence cases are deliberate and distinct:
+    /// `unavailable` means the kit has no data source at all, `unknown` means a
+    /// source exists but has not produced a fact yet.
+    enum SettingsValue: Equatable {
+        case text(String)
+        case unavailable
+        case unknown
+
+        public var displayText: String {
+            switch self {
+            case let .text(value):
+                return value
+            case .unavailable:
+                return SibionicsUILocalized.string("settings.unavailable", fallback: "Not available")
+            case .unknown:
+                return SibionicsUILocalized.string("settings.unknown", fallback: "Unknown")
+            }
+        }
+    }
+
+    struct SettingsRow: Identifiable, Equatable {
+        public let id: String
+        public let title: String
+        public let value: SettingsValue
+        public let footnote: String?
+
+        public init(id: String, title: String, value: SettingsValue, footnote: String? = nil) {
+            self.id = id
+            self.title = title
+            self.value = value
+            self.footnote = footnote
+        }
+    }
+
+    /// The SIBIONICS2 maintenance reset, present only when the sensor and its
+    /// policy both allow one (R68).
+    struct ResetAction: Equatable {
+        public let buttonTitle: String
+        public let confirmationTitle: String
+        /// The plain sentence the footer and the confirmation both show: this
+        /// is the vendor app's own maintenance reset, and wear past the official
+        /// window is unofficial.
+        public let explanation: String
+        /// The persisted last reset, when the manager has one.
+        public let lastResetText: String?
+    }
+
+    /// Diagnostics export keeps the last 200 lines (R69).
+    static let diagnosticsLineLimit = 200
+
+    // MARK: Sensor
+
+    var sensorRows: [SettingsRow] {
+        guard let manager else { return [] }
+        let state = manager.currentState
+        let hashed = SibionicsLogger.identifier(state.identity.serial)
+        return [
+            SettingsRow(
+                id: "settings.sensor.model",
+                title: SibionicsUILocalized.string("settings.sensor.model", fallback: "Model"),
+                value: .text(state.variant.displayName)
+            ),
+            SettingsRow(
+                id: "settings.sensor.protocol",
+                title: SibionicsUILocalized.string("settings.sensor.protocol", fallback: "Protocol"),
+                value: .text(Self.protocolText(state.protocolMode))
+            ),
+            SettingsRow(
+                id: "settings.sensor.id",
+                title: SibionicsUILocalized.string("settings.sensor.id", fallback: "Sensor ID"),
+                value: .text(hashed),
+                footnote: SibionicsUILocalized.string(
+                    "settings.sensor.id.footnote",
+                    fallback: "Hashed identifier. The sensor serial is never displayed."
+                )
+            ),
+            SettingsRow(
+                id: "settings.sensor.shortCode",
+                title: SibionicsUILocalized.string("settings.sensor.shortCode", fallback: "Short code"),
+                value: .text(state.identity.shortCode)
+            ),
+        ]
+    }
+
+    // MARK: Status
+
+    var statusRows: [SettingsRow] {
+        guard let manager else { return [] }
+        return [
+            SettingsRow(
+                id: "settings.status.state",
+                title: SibionicsUILocalized.string("settings.status.state", fallback: "Status"),
+                value: statusValue(for: manager)
+            ),
+            SettingsRow(
+                id: "settings.status.battery",
+                title: SibionicsUILocalized.string("settings.status.battery", fallback: "Battery"),
+                // The kit does not read the standard Battery Level service in
+                // v1: a percentage would be invented (R66).
+                value: .unavailable
+            ),
+            SettingsRow(
+                id: "settings.status.age",
+                title: SibionicsUILocalized.string("settings.status.age", fallback: "Age"),
+                value: sensorAge.map { .text(Self.durationText($0)) } ?? .unknown
+            ),
+            SettingsRow(
+                id: "settings.status.lifetime",
+                title: SibionicsUILocalized.string("settings.status.lifetime", fallback: "Official lifetime"),
+                value: .text(Self.durationText(sensorLifetime))
+            ),
+            SettingsRow(
+                id: "settings.status.sessionStart",
+                title: SibionicsUILocalized.string("settings.status.sessionStart", fallback: "Session start"),
+                value: sessionStart.map { .text(Self.dateText($0)) } ?? .unknown
+            ),
+            SettingsRow(
+                id: "settings.status.lifeUsed",
+                title: SibionicsUILocalized.string("settings.status.lifeUsed", fallback: "Lifetime used"),
+                value: manager.cgmLifecycleProgress.map {
+                    .text(Self.percentText($0.percentComplete))
+                } ?? .unknown
+            ),
+        ]
+    }
+
+    /// There is no battery data source in v1 (R66).
+    var batteryValue: SettingsValue { .unavailable }
+
+    /// The age of the sensor, only from a start the sensor itself confirmed.
+    var sensorAge: TimeInterval? {
+        guard let start = sessionStart else { return nil }
+        let age = now().timeIntervalSince(start)
+        return age >= 0 ? age : nil
+    }
+
+    /// The variant's official lifetime. Zero when no sensor is loaded; the
+    /// settings sections are empty in that case.
+    var sensorLifetime: TimeInterval {
+        manager?.currentState.variant.officialLifetime ?? 0
+    }
+
+    /// The session start only when it came from the sensor. A pairing-time
+    /// guess is not a date the user may see (R67).
+    var sessionStart: Date? {
+        guard let manager else { return nil }
+        let state = manager.currentState
+        return state.sessionStartVerified ? state.sessionStart : nil
+    }
+
+    // MARK: History
+
+    var historyRows: [SettingsRow] {
+        guard let manager else { return [] }
+        var rows: [SettingsRow] = []
+        let state: SettingsValue
+        if manager.isReplayingHistory {
+            state = .text(SibionicsUILocalized.string(
+                "settings.history.restoring",
+                fallback: "Restoring history"
+            ))
+        } else if manager.lastReplayError != nil {
+            state = .text(SibionicsUILocalized.string(
+                "settings.history.failed",
+                fallback: "History restore did not finish"
+            ))
+        } else {
+            state = .text(SibionicsUILocalized.string("settings.history.idle", fallback: "Idle"))
+        }
+        rows.append(SettingsRow(
+            id: "settings.history.state",
+            title: SibionicsUILocalized.string("settings.history.state", fallback: "Restore"),
+            value: state
+        ))
+        if manager.isReplayingHistory, let progress = manager.historyReplayProgress {
+            rows.append(SettingsRow(
+                id: "settings.history.progress",
+                title: SibionicsUILocalized.string(
+                    "settings.history.progress",
+                    fallback: "Restore progress"
+                ),
+                value: .text(Self.percentText(progress))
+            ))
+        }
+        return rows
+    }
+
+    var isReplayingHistory: Bool { manager?.isReplayingHistory ?? false }
+
+    var historyReplayProgress: Double? { manager?.historyReplayProgress }
+
+    var lastReplayError: String? { manager?.lastReplayError }
+
+    /// A restore action is offered after a failed replay or for a migrated
+    /// sensor whose journal is missing. The manager refuses a repeat of a
+    /// completed replay.
+    var canRestoreHistory: Bool {
+        guard let manager else { return false }
+        return !manager.isReplayingHistory
+            && (manager.lastReplayError != nil || manager.needsUpgradeReplay)
+    }
+
+    func restoreHistory() {
+        guard let manager, canRestoreHistory else { return }
+        manager.startUpgradeReplay()
+        refresh()
+    }
+
+    // MARK: Reset
+
+    /// The reset row exists only for SIBIONICS2 with the policy enabled (R68).
+    /// Every other variant normalizes to the disabled sentinel, but the variant
+    /// check is explicit so a forged persisted day count cannot enable one.
+    var resetAction: ResetAction? {
+        guard let manager else { return nil }
+        let state = manager.currentState
+        guard state.variant == .sibionics2,
+              SibionicsResetPolicy.isEnabled(state.autoResetDays)
+        else { return nil }
+
+        let explanation = SibionicsUILocalized.string(
+            "settings.reset.explanation",
+            fallback: "This is the same maintenance reset the vendor app performs: it restarts the sensor's wear cycle, and wearing the sensor past its official lifetime is unofficial and not supported by the manufacturer."
+        )
+        return ResetAction(
+            buttonTitle: SibionicsUILocalized.string(
+                "settings.reset.action",
+                fallback: "Reset sensor now"
+            ),
+            confirmationTitle: SibionicsUILocalized.string(
+                "settings.reset.title",
+                fallback: "Reset the sensor?"
+            ),
+            explanation: explanation,
+            lastResetText: Self.lastResetText(for: state)
+        )
+    }
+
+    /// Write the reset. The manager's comfort gate decides whether the packet
+    /// actually goes out.
+    @discardableResult
+    func performReset() -> Bool {
+        resetMessage = nil
+        guard let manager, resetAction != nil else { return false }
+        let sent = manager.executeReset()
+        refresh()
+        if !sent {
+            resetMessage = SibionicsUILocalized.string(
+                "settings.reset.notSent",
+                fallback: "The reset was not sent. The sensor must be connected with a current reading, and a recent reset blocks another one."
+            )
+        }
+        return sent
+    }
+
+    // MARK: Diagnostics
+
+    /// The last 200 log lines with the sensor serial and every Bluetooth
+    /// address replaced by their hashed identifiers (R69).
+    var diagnosticsLines: [String] {
+        let state = manager?.currentState
+        return SibionicsLogger.recentLines(limit: Self.diagnosticsLineLimit).map {
+            Self.redactedLine($0, state: state)
+        }
+    }
+
+    /// The copyable/shareable diagnostics text. It is the same lines the screen
+    /// shows, in the same order.
+    var diagnosticsText: String {
+        diagnosticsLines.joined(separator: "\n")
+    }
+
+    // MARK: Formatting
+
+    private func statusValue(for manager: SibionicsCGMManager) -> SettingsValue {
+        if let highlight = manager.cgmStatusHighlight {
+            return .text(highlight.localizedMessage)
+        }
+        return .text(Self.connectionText(manager.connectionStatus))
+    }
+
+    private static func protocolText(_ mode: SibionicsProtocolMode) -> String {
+        switch mode {
+        case .unknown:
+            return SibionicsUILocalized.string("settings.protocol.unknown", fallback: "Not identified")
+        case .chinese:
+            return SibionicsUILocalized.string("settings.protocol.chinese", fallback: "Chinese")
+        case .v120:
+            return SibionicsUILocalized.string("settings.protocol.v120", fallback: "V120")
+        }
+    }
+
+    private static func connectionText(_ status: SibionicsSessionStatus) -> String {
+        switch status {
+        case .idle:
+            return SibionicsUILocalized.string("settings.connection.idle", fallback: "Idle")
+        case .scanning:
+            return SibionicsUILocalized.string(
+                "settings.connection.scanning",
+                fallback: "Searching for sensor"
+            )
+        case .connecting:
+            return SibionicsUILocalized.string("settings.connection.connecting", fallback: "Connecting")
+        case .authenticating:
+            return SibionicsUILocalized.string(
+                "settings.connection.authenticating",
+                fallback: "Authenticating"
+            )
+        case .syncing:
+            return SibionicsUILocalized.string("settings.connection.syncing", fallback: "Syncing")
+        case .streaming:
+            return SibionicsUILocalized.string("settings.connection.streaming", fallback: "Streaming")
+        case .restoringHistory:
+            return SibionicsUILocalized.string(
+                "settings.connection.restoringHistory",
+                fallback: "Restoring history"
+            )
+        case .wrongVariant:
+            return SibionicsUILocalized.string(
+                "settings.connection.wrongVariant",
+                fallback: "Wrong sensor model"
+            )
+        case .addressUnavailable:
+            return SibionicsUILocalized.string(
+                "settings.connection.addressUnavailable",
+                fallback: "Sensor address unavailable"
+            )
+        case let .failed(failure):
+            return failure.localizedMessage
+        }
+    }
+
+    private static func lastResetText(for state: SibionicsState) -> String? {
+        guard let date = state.lastResetAt else { return nil }
+        // Only `sent` is written today. A future value is not shown raw: the
+        // screen says a reset was recorded rather than inventing a status name.
+        let result = state.lastResetResult == SibionicsCGMManager.resetResultSent
+            ? SibionicsUILocalized.string("settings.reset.result.sent", fallback: "Sent")
+            : SibionicsUILocalized.string("settings.reset.result.recorded", fallback: "Recorded")
+        let format = SibionicsUILocalized.string(
+            "settings.reset.lastReset",
+            fallback: "Last reset: %@"
+        )
+        return String(format: format, "\(dateText(date)) · \(result)")
+    }
+
+    private static func durationText(_ interval: TimeInterval) -> String {
+        let days = Int(interval / (24 * 60 * 60))
+        if days >= 1 {
+            let format = SibionicsUILocalized.string(
+                days == 1 ? "settings.duration.day" : "settings.duration.days",
+                fallback: days == 1 ? "%ld day" : "%ld days"
+            )
+            return String(format: format, days)
+        }
+        let hours = Int(interval / (60 * 60))
+        if hours >= 1 {
+            let format = SibionicsUILocalized.string(
+                hours == 1 ? "settings.duration.hour" : "settings.duration.hours",
+                fallback: hours == 1 ? "%ld hour" : "%ld hours"
+            )
+            return String(format: format, hours)
+        }
+        let minutes = max(Int(interval / 60), 0)
+        let format = SibionicsUILocalized.string(
+            minutes == 1 ? "settings.duration.minute" : "settings.duration.minutes",
+            fallback: minutes == 1 ? "%ld minute" : "%ld minutes"
+        )
+        return String(format: format, minutes)
+    }
+
+    private static func percentText(_ fraction: Double) -> String {
+        let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+        let format = SibionicsUILocalized.string("settings.percent", fallback: "%ld%%")
+        return String(format: format, percent)
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    // MARK: Diagnostics redaction
+
+    /// The address shapes a log line may carry: colon-, dash- or
+    /// space-separated hex bytes.
+    private static let addressPattern = try? NSRegularExpression(
+        pattern: "[0-9A-Fa-f]{2}(?:[: -][0-9A-Fa-f]{2}){5}"
+    )
+
+    private static func redactedLine(_ line: String, state: SibionicsState?) -> String {
+        var result = line
+        if let state {
+            let serial = state.identity.serial
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !serial.isEmpty {
+                result = result.replacingOccurrences(
+                    of: serial,
+                    with: SibionicsLogger.identifier(serial),
+                    options: .caseInsensitive
+                )
+            }
+            if let address = state.address, let formatted = macText(address) {
+                result = result.replacingOccurrences(
+                    of: formatted,
+                    with: SibionicsLogger.identifier(formatted),
+                    options: .caseInsensitive
+                )
+            }
+        }
+        return redactAddresses(in: result)
+    }
+
+    private static func macText(_ bytes: [UInt8]) -> String? {
+        guard bytes.count == 6 else { return nil }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    private static func redactAddresses(in line: String) -> String {
+        guard let pattern = addressPattern else { return line }
+        let matches = pattern.matches(in: line, range: NSRange(line.startIndex..., in: line))
+        var result = line
+        for match in matches.reversed() {
+            guard let range = Range(match.range, in: result) else { continue }
+            let address = String(result[range])
+            result.replaceSubrange(range, with: SibionicsLogger.identifier(address))
+        }
+        return result
     }
 }

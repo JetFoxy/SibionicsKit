@@ -1,0 +1,249 @@
+import SibionicsKit
+import SwiftUI
+
+/// The paired sensor's settings screen.
+///
+/// Every fact comes from ``SibionicsSettingsViewModel``; this view owns layout
+/// and the two confirmations only. A field the kit cannot read is shown as
+/// "Not available" and an unconfirmed start as "Unknown" - the screen never
+/// fills a gap with a plausible-looking value (R66/R67).
+struct SibionicsSettingsView: View {
+    @ObservedObject var viewModel: SibionicsSettingsViewModel
+    let didFinish: () -> Void
+
+    @State private var showsResetConfirmation = false
+
+    var body: some View {
+        List {
+            sensorSection
+            statusSection
+            historySection
+            resetSection
+            diagnosticsSection
+            Section {
+                disclaimer
+            }
+        }
+        .navigationTitle(SibionicsUILocalized.string("settings.title", fallback: "Sensor"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(
+                    SibionicsUILocalized.string("settings.done", fallback: "Done"),
+                    action: didFinish
+                )
+            }
+        }
+        .alert(
+            SibionicsUILocalized.string("onboarding.upgrade.title", fallback: "Restore sensor history"),
+            isPresented: upgradeNoticeBinding
+        ) {
+            Button(SibionicsUILocalized.string(
+                "onboarding.upgrade.button",
+                fallback: "Restore history"
+            )) {
+                viewModel.acknowledgeUpgradeNotice()
+            }
+        } message: {
+            Text(SibionicsUILocalized.string(
+                "onboarding.upgrade.message",
+                fallback: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes."
+            ))
+        }
+        .onAppear { viewModel.refresh() }
+        .confirmationDialog(
+            resetTitle,
+            isPresented: $showsResetConfirmation,
+            titleVisibility: .visible
+        ) {
+            if let action = viewModel.resetAction {
+                Button(action.buttonTitle, role: .destructive) {
+                    viewModel.performReset()
+                }
+            }
+            Button(
+                SibionicsUILocalized.string("onboarding.cancel", fallback: "Cancel"),
+                role: .cancel
+            ) {}
+        } message: {
+            Text(resetExplanation)
+        }
+        .task {
+            // Replay progress is not a status change; keep the history rows
+            // fresh while the screen is visible.
+            while !Task.isCancelled {
+                viewModel.refresh()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
+    }
+
+    // MARK: - Sections
+
+    private var sensorSection: some View {
+        Section(SibionicsUILocalized.string("settings.section.sensor", fallback: "Sensor")) {
+            ForEach(viewModel.sensorRows) { row in
+                valueRow(row)
+            }
+        }
+    }
+
+    private var statusSection: some View {
+        Section(SibionicsUILocalized.string("settings.section.status", fallback: "Status")) {
+            ForEach(viewModel.statusRows) { row in
+                valueRow(row)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var historySection: some View {
+        if !viewModel.historyRows.isEmpty || viewModel.canRestoreHistory {
+            Section {
+                ForEach(viewModel.historyRows) { row in
+                    valueRow(row)
+                }
+                if viewModel.canRestoreHistory {
+                    Button {
+                        viewModel.restoreHistory()
+                    } label: {
+                        Label(
+                            SibionicsUILocalized.string(
+                                "settings.history.restore",
+                                fallback: "Restore history"
+                            ),
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                }
+            } header: {
+                Text(SibionicsUILocalized.string("settings.section.history", fallback: "History"))
+            } footer: {
+                Text(SibionicsUILocalized.string(
+                    "settings.history.footer",
+                    fallback: "Stored history is replayed without publishing readings. You can close this screen; the restore continues."
+                ))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var resetSection: some View {
+        if let action = viewModel.resetAction {
+            Section {
+                Button(role: .destructive) {
+                    showsResetConfirmation = true
+                } label: {
+                    Label(action.buttonTitle, systemImage: "arrow.triangle.2.circlepath")
+                }
+                if let lastReset = action.lastResetText {
+                    Text(lastReset)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if let message = viewModel.resetMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            } header: {
+                Text(SibionicsUILocalized.string("settings.section.reset", fallback: "Maintenance reset"))
+            } footer: {
+                Text(action.explanation)
+            }
+        }
+    }
+
+    private var diagnosticsSection: some View {
+        Section {
+            if viewModel.diagnosticsLines.isEmpty {
+                Text(SibionicsUILocalized.string(
+                    "settings.diagnostics.empty",
+                    fallback: "No diagnostic lines yet."
+                ))
+                .foregroundStyle(.secondary)
+            } else {
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(viewModel.diagnosticsLines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+
+                ShareLink(item: viewModel.diagnosticsText) {
+                    Label(
+                        SibionicsUILocalized.string(
+                            "settings.diagnostics.share",
+                            fallback: "Share diagnostics"
+                        ),
+                        systemImage: "square.and.arrow.up"
+                    )
+                }
+            }
+        } header: {
+            Text(SibionicsUILocalized.string("settings.section.diagnostics", fallback: "Diagnostics"))
+        } footer: {
+            Text(SibionicsUILocalized.string(
+                "settings.diagnostics.explainer",
+                fallback: "The last 200 log lines. Sensor serials and Bluetooth addresses are replaced by hashed identifiers."
+            ))
+        }
+    }
+
+    // MARK: - Pieces
+
+    private func valueRow(_ row: SibionicsSettingsViewModel.SettingsRow) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(row.title)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(row.value.displayText)
+                    .multilineTextAlignment(.trailing)
+                    .textSelection(.enabled)
+                    .foregroundStyle(isAbsent(row.value) ? .secondary : .primary)
+            }
+            if let footnote = row.footnote {
+                Text(footnote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func isAbsent(_ value: SibionicsSettingsViewModel.SettingsValue) -> Bool {
+        value == .unavailable || value == .unknown
+    }
+
+    private var resetTitle: String {
+        viewModel.resetAction?.confirmationTitle
+            ?? SibionicsUILocalized.string("settings.reset.title", fallback: "Reset the sensor?")
+    }
+
+    private var resetExplanation: String {
+        viewModel.resetAction?.explanation
+            ?? SibionicsUILocalized.string(
+                "settings.reset.explanation",
+                fallback: "This is the same maintenance reset the vendor app performs: it restarts the sensor's wear cycle, and wearing the sensor past its official lifetime is unofficial and not supported by the manufacturer."
+            )
+    }
+
+    private var disclaimer: some View {        Text(SibionicsUILocalized.string(
+            "onboarding.disclaimer",
+            fallback: "SibionicsKit is unofficial and is not affiliated with SiBionics. It makes no accuracy claim. Readings feed an automated insulin delivery system, so keep a working alternative available."
+        ))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    private var upgradeNoticeBinding: Binding<Bool> {
+        // Only the explicit "Restore history" button acknowledges, exactly as
+        // the onboarding screen does.
+        Binding(get: { viewModel.needsUpgradeNotice }, set: { _ in })
+    }
+}

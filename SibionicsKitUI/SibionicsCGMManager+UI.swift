@@ -36,7 +36,7 @@ extension SibionicsCGMManager: @retroactive CGMManagerUI {
     }
 }
 
-/// Hosts the pairing wizard and the post-pair status screen.
+/// Hosts the pairing wizard and the paired sensor's settings screen.
 ///
 /// LoopKit asks for a `CGMManagerViewController` in both cases and distinguishes
 /// them by whether a manager already exists, so one coordinator covers both.
@@ -69,10 +69,18 @@ final class SibionicsUICoordinator: UINavigationController,
     }
 
     private func rootViewController() -> UIViewController {
-        let view = SibionicsOnboardingView(
+        if isOnboarding {
+            let view = SibionicsOnboardingView(
+                viewModel: viewModel,
+                didFinish: { [weak self] in self?.finish() },
+                didCancel: { [weak self] in self?.finish() }
+            )
+            return DismissibleHostingController(content: view, colorPalette: colorPalette)
+        }
+
+        let view = SibionicsSettingsView(
             viewModel: viewModel,
-            didFinish: { [weak self] in self?.finish() },
-            didCancel: { [weak self] in self?.finish() }
+            didFinish: { [weak self] in self?.finish() }
         )
         return DismissibleHostingController(content: view, colorPalette: colorPalette)
     }
