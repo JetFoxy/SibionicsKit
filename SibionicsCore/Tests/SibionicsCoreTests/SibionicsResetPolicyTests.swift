@@ -46,7 +46,8 @@ final class SibionicsResetPolicyTests: XCTestCase {
                 persistedDays: 50,
                 hasPersistedSetting: true
             ),
-            22
+            SibionicsResetPolicy.disabledDays,
+            "a value outside 1...22 is not turned into an enabled reset"
         )
         XCTAssertEqual(
             SibionicsResetPolicy.normalizedDays(
@@ -54,7 +55,7 @@ final class SibionicsResetPolicyTests: XCTestCase {
                 persistedDays: -3,
                 hasPersistedSetting: true
             ),
-            22
+            SibionicsResetPolicy.disabledDays
         )
         XCTAssertEqual(
             SibionicsResetPolicy.normalizedDays(
@@ -79,8 +80,8 @@ final class SibionicsResetPolicyTests: XCTestCase {
                 persistedDays: 0,
                 hasPersistedSetting: true
             ),
-            22,
-            "0 is not the disabled sentinel and falls back to the default"
+            SibionicsResetPolicy.disabledDays,
+            "0 is not the disabled sentinel and still must not enable the reset"
         )
         XCTAssertEqual(
             SibionicsResetPolicy.normalizedDays(
@@ -88,9 +89,10 @@ final class SibionicsResetPolicyTests: XCTestCase {
                 persistedDays: 50,
                 hasPersistedSetting: false
             ),
-            22,
-            "no persisted setting defaults to the 22-day reset"
+            SibionicsResetPolicy.disabledDays,
+            "no persisted setting leaves the reset off"
         )
+        XCTAssertEqual(SibionicsResetPolicy.defaultDays, SibionicsResetPolicy.disabledDays)
     }
 
     func testDisabledSentinelIsThreeHundred() {
@@ -219,6 +221,41 @@ final class SibionicsResetPolicyTests: XCTestCase {
                 XCTAssertFalse(decision.forced, "\(variant) must not be forced at \(offset)")
             }
         }
+    }
+
+    /// The window is what a UI keeps visible while `showReminder` only fires the
+    /// event once per postpone.
+    func testReminderWindowStaysOpenBetweenEvents() {
+        let window = Self.day * 22 - Self.hour * 4
+        let postponed = at(window + Self.hour * 2)
+
+        XCTAssertFalse(SibionicsResetPolicy.isReminderWindowOpen(
+            now: at(window - 1),
+            start: Self.start,
+            autoResetDays: SibionicsResetPolicy.enabledDays,
+            postponedUntil: nil
+        ))
+        XCTAssertTrue(SibionicsResetPolicy.isReminderWindowOpen(
+            now: at(window),
+            start: Self.start,
+            autoResetDays: SibionicsResetPolicy.enabledDays,
+            postponedUntil: nil
+        ))
+        XCTAssertTrue(
+            SibionicsResetPolicy.isReminderWindowOpen(
+                now: at(window + Self.hour),
+                start: Self.start,
+                autoResetDays: SibionicsResetPolicy.enabledDays,
+                postponedUntil: nil
+            ),
+            "the window outlives the throttled event"
+        )
+        XCTAssertFalse(SibionicsResetPolicy.isReminderWindowOpen(
+            now: at(window + Self.hour),
+            start: Self.start,
+            autoResetDays: SibionicsResetPolicy.enabledDays,
+            postponedUntil: postponed
+        ))
     }
 
     // MARK: - Hard deadline

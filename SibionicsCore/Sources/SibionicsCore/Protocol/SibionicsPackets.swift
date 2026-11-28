@@ -72,7 +72,9 @@ public enum SibionicsPackets {
     private static let v120EntrySize = 8
     private static let chineseHeaderSize = 1
     private static let chineseEntrySize = 14
-    private static let readingInterval: TimeInterval = 60
+    /// One index is one minute of sensor history. Shared with the session
+    /// policy so the wire layout and the session arithmetic cannot drift.
+    private static let readingInterval = SibionicsSessionPolicy.readingInterval
     private static let cadenceInterval = 5
 
     public static func decode(_ bytes: [UInt8]) -> SibionicsEvent {

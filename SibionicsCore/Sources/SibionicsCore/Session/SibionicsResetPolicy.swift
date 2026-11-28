@@ -10,7 +10,9 @@ import Foundation
 /// the reset was forced by the end of the expected lifetime.
 ///
 /// Only SIBIONICS2 has a reset path. Every other variant normalizes to
-/// `disabledDays`, so no caller can enable one by persisting a setting.
+/// `disabledDays`, so no caller can enable one by persisting a setting. A
+/// SIBIONICS2 state without a persisted choice is disabled too: the reset writes
+/// to the sensor and is never switched on by a default.
 public enum SibionicsResetPolicy {
     /// `ENABLED_DAYS`
     public static let enabledDays = 22
@@ -19,6 +21,14 @@ public enum SibionicsResetPolicy {
     /// equality in `normalizedDays`, so a persisted `300` must stay disabled
     /// instead of falling through to the 22-day default.
     public static let disabledDays = 300
+
+    /// The day count a SIBIONICS2 state starts with.
+    ///
+    /// The reset restarts the sensor's wear cycle, which is irreversible and has
+    /// never been exercised on hardware by this build, so a sensor this build has
+    /// never driven stays disabled until the user turns the reset on. Only an
+    /// explicit, persisted choice enables it.
+    public static let defaultDays = disabledDays
 
     /// `REMINDER_LEAD_MS`: the reminder, and the reset window, open this early.
     public static let reminderLead: TimeInterval = 4 * 60 * 60
@@ -57,19 +67,19 @@ public enum SibionicsResetPolicy {
     /// The persisted setting a variant is allowed to have.
     ///
     /// A non-SIBIONICS2 variant is always disabled. Without a persisted setting
-    /// the default is the full 22 days; a persisted value inside `1...22` is
-    /// kept, an explicit disable stays disabled, and anything else falls back to
-    /// the default.
+    /// the reset is off (``defaultDays``), so an upgrade or a fresh pairing never
+    /// acquires an automatic reset the user did not ask for. A persisted value
+    /// inside `1...22` is kept, and anything else - including the disabled
+    /// sentinel - stays disabled rather than falling back to an enabled default.
     public static func normalizedDays(
         variant: SibionicsVariant,
         persistedDays: Int,
         hasPersistedSetting: Bool
     ) -> Int {
         guard variant == .sibionics2 else { return disabledDays }
-        guard hasPersistedSetting else { return enabledDays }
-        if (1...enabledDays).contains(persistedDays) { return persistedDays }
-        if persistedDays == disabledDays { return disabledDays }
-        return enabledDays
+        guard hasPersistedSetting else { return defaultDays }
+        guard (1...enabledDays).contains(persistedDays) else { return disabledDays }
+        return persistedDays
     }
 
     /// Whether a day count turns the automatic reset on.
@@ -91,12 +101,34 @@ public enum SibionicsResetPolicy {
         start.addingTimeInterval(SibionicsVariant.sibionics2.expectedLifetime - expectedEndGuard)
     }
 
+    /// Whether the reminder window is open at `now`, ignoring the `postpone`
+    /// throttle ``Decision/showReminder`` applies between two events.
+    ///
+    /// The window opens `reminderLead` before the due date and stays open until a
+    /// reset moves the session start or the caller postpones it. A UI uses this to
+    /// keep the notice visible for the whole window while the event itself is
+    /// emitted at most once per `postpone`, and the manager uses it to let the
+    /// user postpone at any point in the window.
+    public static func isReminderWindowOpen(
+        now: Date,
+        start: Date,
+        autoResetDays: Int,
+        postponedUntil: Date?
+    ) -> Bool {
+        guard start.timeIntervalSince1970 > 0, now >= start else { return false }
+        guard !(postponedUntil.map { $0 > now } ?? false) else { return false }
+        return now >= dueAt(start: start, autoResetDays: autoResetDays)
+            .addingTimeInterval(-reminderLead)
+    }
+
     /// The reminder and reset decision for one moment.
     ///
     /// - A start at or before the epoch, or a clock before the start, decides
     ///   nothing.
-    /// - At or past the hard deadline the reset is forced, regardless of the
-    ///   setting, a postponement or the glucose.
+    /// - At or past the hard deadline the decision is forced, regardless of the
+    ///   setting, a postponement or the glucose. It does not clear the comfort
+    ///   gate for an automatic writer: `forced` is a warning for the user to act
+    ///   on, and callers must never write a reset on it without a tap.
     /// - The reminder first appears when the window opens (`dueAt -
     ///   reminderLead`), is suppressed while postponed, and repeats no more
     ///   often than `postpone`.

@@ -19,7 +19,7 @@ public enum SibionicsDecoder {
     /// Decode every reading in one notification.
     ///
     /// V120 traffic is decrypted with the master-key RC4 stream
-    /// (`SibionicsProtocol.decrypt`). That key is shared by all variants; the
+    /// (`SibionicsKeys.decrypt`). That key is shared by all variants; the
     /// per-variant registration key is only the auth identity derived for the
     /// auth packet and is not part of the notification cipher. A `.chinese`
     /// variant is first parsed as a plaintext AA55 frame, and falls back to the
