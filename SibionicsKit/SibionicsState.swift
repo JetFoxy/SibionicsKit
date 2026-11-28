@@ -7,10 +7,10 @@ import SibionicsCore
 ///
 /// `pipeline` is the Task 14 snapshot and is only meaningful with the
 /// `sensitivity` it was taken at (the stock core bakes sensitivity into its
-/// state), so both are persisted together. `journalFile` is a file name, never
-/// a path: the app container moves between installs. The sensor serial is not
-/// part of that name; it is hashed because `rawState` values travel with
-/// backups.
+/// state), so the initializer takes them as one snapshot value. `journalFile` is
+/// a file name, never a path: the app container moves between installs. The
+/// sensor serial is not part of that name; it is hashed because `rawState`
+/// values travel with backups.
 public struct SibionicsState: Codable, Equatable {
     public var identity: SibionicsIdentity
     public var variant: SibionicsVariant
@@ -23,7 +23,14 @@ public struct SibionicsState: Codable, Equatable {
     /// derive a reset deadline or lifetime progress from an unverified start.
     public var sessionStartVerified: Bool
     public var lastIndex: Int?
+    /// Only meaningful together with ``lastReadingAt``.
     public var lastGlucoseMgdl: Float?
+    /// When ``lastGlucoseMgdl`` was observed. A glucose value without a date is
+    /// not a reading, so the initializer and both decoders clear the pair
+    /// together. Only a value newer than the caller's freshness window may be
+    /// passed to the reset comfort gate; Task 18 enforces that window before
+    /// calling `SibionicsResetPolicy.evaluate`.
+    public var lastReadingAt: Date?
     public var journalFile: String
     public var autoResetDays: Int
     public var postponedUntil: Date?
@@ -35,6 +42,10 @@ public struct SibionicsState: Codable, Equatable {
     ///   - journalFile: defaults to ``journalFile(forSerial:)`` of the identity.
     ///   - autoResetDays: defaults to the variant's policy value (`22` for
     ///     SIBIONICS2, the disabled sentinel for every other variant).
+    ///   - pipeline: when present, its own `sensitivity` is the state's
+    ///     sensitivity, because the snapshot bytes are only meaningful at the
+    ///     value they were produced with. The `sensitivity` argument is used
+    ///     when there is no snapshot.
     public init(
         identity: SibionicsIdentity,
         variant: SibionicsVariant? = nil,
@@ -45,22 +56,29 @@ public struct SibionicsState: Codable, Equatable {
         sessionStartVerified: Bool = false,
         lastIndex: Int? = nil,
         lastGlucoseMgdl: Float? = nil,
+        lastReadingAt: Date? = nil,
         journalFile: String? = nil,
         autoResetDays: Int? = nil,
         postponedUntil: Date? = nil,
         lastReminderAt: Date? = nil,
-        pipeline: Data? = nil
+        pipeline: SibionicsPipelineSnapshot? = nil
     ) {
         let resolvedVariant = variant ?? identity.variant
         self.identity = identity
         self.variant = resolvedVariant
         self.protocolMode = protocolMode
-        self.sensitivity = sensitivity
+        self.sensitivity = pipeline?.sensitivity ?? sensitivity
         self.address = address
         self.sessionStart = sessionStart
         self.sessionStartVerified = sessionStartVerified
         self.lastIndex = lastIndex
-        self.lastGlucoseMgdl = lastGlucoseMgdl
+        if let lastReadingAt, let lastGlucoseMgdl {
+            self.lastReadingAt = lastReadingAt
+            self.lastGlucoseMgdl = lastGlucoseMgdl
+        } else {
+            self.lastReadingAt = nil
+            self.lastGlucoseMgdl = nil
+        }
         self.journalFile = journalFile ?? Self.journalFile(forSerial: identity.serial)
         self.autoResetDays = autoResetDays ?? SibionicsResetPolicy.normalizedDays(
             variant: resolvedVariant,
@@ -69,7 +87,7 @@ public struct SibionicsState: Codable, Equatable {
         )
         self.postponedUntil = postponedUntil
         self.lastReminderAt = lastReminderAt
-        self.pipeline = pipeline
+        self.pipeline = pipeline?.data
     }
 
     /// The stable journal file name for one sensor.
@@ -83,6 +101,28 @@ public struct SibionicsState: Codable, Equatable {
         let digest = SHA256.hash(data: Data(normalized.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return "journal-\(hex).bin"
+    }
+
+    /// Drops a glucose value that has no observation date, and a date with no
+    /// value: neither half is a reading on its own.
+    mutating func clearIncompleteReading() {
+        if lastReadingAt == nil || lastGlucoseMgdl == nil {
+            lastReadingAt = nil
+            lastGlucoseMgdl = nil
+        }
+    }
+}
+
+/// A Task 14 snapshot and the sensitivity it was produced at. The core bakes
+/// sensitivity into its state, so restoring the bytes at another sensitivity
+/// would silently produce wrong values.
+public struct SibionicsPipelineSnapshot: Codable, Equatable {
+    public let sensitivity: Float
+    public let data: Data
+
+    public init(sensitivity: Float, data: Data) {
+        self.sensitivity = sensitivity
+        self.data = data
     }
 }
 
@@ -148,8 +188,11 @@ extension SibionicsProtocolMode: Codable {
 public enum SibionicsStateDecoder {
     public static func decode(_ raw: [String: Any]) -> SibionicsState? {
         if let stored = raw[SibionicsState.rawStateKey] {
-            guard let data = stored as? Data else { return nil }
-            return try? JSONDecoder().decode(SibionicsState.self, from: data)
+            guard let data = stored as? Data,
+                  var state = try? JSONDecoder().decode(SibionicsState.self, from: data)
+            else { return nil }
+            state.clearIncompleteReading()
+            return state
         }
         return decodeLegacy(raw)
     }
@@ -215,6 +258,7 @@ public enum SibionicsStateDecoder {
         let lastGlucose = (raw["latestGlucoseMgDl"] as? Double)
             .map(Float.init)
             .flatMap { $0.isFinite ? $0 : nil }
+        let lastReadingAt = raw["latestReadingDate"] as? Date
 
         return SibionicsState(
             identity: identity,
@@ -228,7 +272,8 @@ public enum SibionicsStateDecoder {
             sessionStart: raw["sensorStartDate"] as? Date,
             sessionStartVerified: (raw["sensorStartDateVerified"] as? Bool) ?? false,
             lastIndex: lastIndex,
-            lastGlucoseMgdl: lastGlucose
+            lastGlucoseMgdl: lastGlucose,
+            lastReadingAt: lastReadingAt
         )
     }
 

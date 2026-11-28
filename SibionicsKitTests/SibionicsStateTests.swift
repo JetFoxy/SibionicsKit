@@ -30,10 +30,14 @@ final class SibionicsStateTests: XCTestCase {
             sessionStartVerified: true,
             lastIndex: 1234,
             lastGlucoseMgdl: 112.5,
+            lastReadingAt: sessionStart.addingTimeInterval(1234 * 60),
             autoResetDays: 22,
             postponedUntil: postponed,
             lastReminderAt: reminder,
-            pipeline: Data([0x53, 0x42, 0x50, 0x31])
+            pipeline: SibionicsPipelineSnapshot(
+                sensitivity: 1.44,
+                data: Data([0x53, 0x42, 0x50, 0x31])
+            )
         )
     }
 
@@ -54,6 +58,7 @@ final class SibionicsStateTests: XCTestCase {
         qrSerial: String? = nil,
         shortCode: String? = "ABCD1270",
         glucose: Double? = 112.5,
+        readingDate: Date? = Date(timeIntervalSince1970: 1_700_074_040),
         extraTopLevel: [String: Any] = [:],
         extraDriverKeys: [String: Data] = [:]
     ) -> [String: Any] {
@@ -89,8 +94,10 @@ final class SibionicsStateTests: XCTestCase {
             "calibrationAlgorithm": "adaptiveEnsemble",
             "driverState": driverState,
             "uploadReadings": true,
-            "latestReadingDate": sessionStart.addingTimeInterval(1234 * 60),
         ]
+        if let readingDate {
+            raw["latestReadingDate"] = readingDate
+        }
         if let startVerified {
             raw["sensorStartDateVerified"] = startVerified
         }
@@ -118,6 +125,8 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(decoded.pipeline, state.pipeline)
         XCTAssertEqual(decoded.sensitivity, 1.44)
         XCTAssertTrue(decoded.sessionStartVerified)
+        XCTAssertEqual(decoded.lastGlucoseMgdl, 112.5)
+        XCTAssertEqual(decoded.lastReadingAt, sessionStart.addingTimeInterval(1234 * 60))
     }
 
     func testStateBridgeRoundTrip() throws {
@@ -195,6 +204,7 @@ final class SibionicsStateTests: XCTestCase {
 
     func testSensitivitySurvivesRoundTrip() throws {
         var state = makeState()
+        state.pipeline = nil
         state.sensitivity = 1.63
 
         let data = try JSONEncoder().encode(state)
@@ -221,6 +231,7 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertNil(state.pipeline)
         XCTAssertEqual(state.address, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x0F])
         XCTAssertEqual(state.lastGlucoseMgdl, 112.5)
+        XCTAssertEqual(state.lastReadingAt, sessionStart.addingTimeInterval(1234 * 60))
         XCTAssertEqual(state.sensitivity, 1.27)
         XCTAssertTrue(state.sessionStartVerified)
     }
@@ -257,6 +268,59 @@ final class SibionicsStateTests: XCTestCase {
 
         XCTAssertNil(state.sessionStart)
         XCTAssertFalse(state.sessionStartVerified)
+    }
+
+    func testLegacyGlucoseIsMigratedWithItsDate() throws {
+        let readingDate = sessionStart.addingTimeInterval(1234 * 60)
+        let raw = legacyRawState(glucose: 112.5, readingDate: readingDate)
+
+        let state = try XCTUnwrap(SibionicsStateDecoder.decodeLegacy(raw))
+
+        XCTAssertEqual(state.lastGlucoseMgdl, 112.5)
+        XCTAssertEqual(state.lastReadingAt, readingDate)
+    }
+
+    func testGlucoseWithoutDateIsDropped() throws {
+        let withoutDate = try XCTUnwrap(
+            SibionicsStateDecoder.decodeLegacy(
+                legacyRawState(glucose: 112.5, readingDate: nil)
+            )
+        )
+        XCTAssertNil(withoutDate.lastGlucoseMgdl)
+        XCTAssertNil(withoutDate.lastReadingAt)
+
+        let mismatched = SibionicsState(
+            identity: identity(),
+            sensitivity: 1.27,
+            lastGlucoseMgdl: 112.5
+        )
+        XCTAssertNil(mismatched.lastGlucoseMgdl)
+        XCTAssertNil(mismatched.lastReadingAt)
+    }
+
+    func testStoredStateGlucoseWithoutDateIsDropped() throws {
+        var state = makeState()
+        state.lastReadingAt = nil
+        let data = try JSONEncoder().encode(state)
+
+        let decoded = try XCTUnwrap(
+            SibionicsStateDecoder.decode([SibionicsState.rawStateKey: data])
+        )
+
+        XCTAssertNil(decoded.lastGlucoseMgdl)
+        XCTAssertNil(decoded.lastReadingAt)
+    }
+
+    func testPipelineSnapshotCarriesItsSensitivity() {
+        let data = Data([0x53, 0x42, 0x50, 0x31])
+        let state = SibionicsState(
+            identity: identity(),
+            sensitivity: 1.27,
+            pipeline: SibionicsPipelineSnapshot(sensitivity: 1.44, data: data)
+        )
+
+        XCTAssertEqual(state.sensitivity, 1.44)
+        XCTAssertEqual(state.pipeline, data)
     }
 
     func testLegacyProtocolAndVariantMapByValue() throws {
@@ -305,7 +369,7 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(state.protocolMode, .unknown)
     }
 
-    func testUnknownLegacyVariantLeavesFieldNil() {
+    func testUnknownLegacyVariantStartsFresh() {
         XCTAssertNil(SibionicsStateDecoder.decodeLegacy(legacyRawState(variantOrdinal: 6)))
         XCTAssertNil(SibionicsStateDecoder.decodeLegacy(legacyRawState(variantOrdinal: -1)))
         XCTAssertNil(SibionicsStateDecoder.decodeLegacy(legacyRawState(variantOrdinal: nil)))
