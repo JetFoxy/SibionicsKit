@@ -110,6 +110,36 @@ public enum SibionicsCentralTransportError: Error, LocalizedError, Equatable {
     }
 }
 
+/// Holds transport events until a handler is installed.
+///
+/// `CBCentralManager` can deliver delegate callbacks before `init` returns, and
+/// the caller can only assign `onEvent` afterwards. Buffering closes that window
+/// instead of silently losing a restored connection or an early power event.
+struct SibionicsEventBuffer {
+    private var pending: [SibionicsTransportEvent] = []
+    private var handler: ((SibionicsTransportEvent) -> Void)?
+
+    var isReady: Bool { handler != nil }
+
+    mutating func install(_ handler: @escaping (SibionicsTransportEvent) -> Void) {
+        self.handler = handler
+        guard !pending.isEmpty else { return }
+        let buffered = pending
+        pending.removeAll()
+        for event in buffered {
+            handler(event)
+        }
+    }
+
+    mutating func send(_ event: SibionicsTransportEvent) {
+        if let handler {
+            handler(event)
+        } else {
+            pending.append(event)
+        }
+    }
+}
+
 /// The only CoreBluetooth code in the kit.
 ///
 /// It translates delegate callbacks into `SibionicsTransportEvent`s, executes
@@ -142,8 +172,16 @@ public final class SibionicsCentralTransport: NSObject {
         return "\(restoreIdentifierPrefix).\(hash)"
     }
 
-    /// Receives transport events on the transport's queue.
-    public var onEvent: (SibionicsTransportEvent) -> Void = { _ in }
+    /// Receives transport events on the transport's queue. Events that arrive
+    /// before the first assignment are buffered and delivered in order.
+    public var onEvent: (SibionicsTransportEvent) -> Void = { _ in } {
+        didSet {
+            let handler = onEvent
+            queue.async { [weak self] in
+                self?.events.install(handler)
+            }
+        }
+    }
 
     public let restoreIdentifier: String
 
@@ -153,6 +191,7 @@ public final class SibionicsCentralTransport: NSObject {
 
     private let queue: DispatchQueue
     private var central: CBCentralManager!
+    private var events = SibionicsEventBuffer()
 
     private var peripheral: CBPeripheral?
     private var knownPeripheral: CBPeripheral?
@@ -187,9 +226,7 @@ public final class SibionicsCentralTransport: NSObject {
     public init(restoreIdentifier: String, sensorName: String? = nil) {
         self.restoreIdentifier = restoreIdentifier
         self.sensorName = sensorName
-        self.queue = DispatchQueue(
-            label: "org.loopkit.SibionicsKit.transport.\(restoreIdentifier.suffix(12))"
-        )
+        self.queue = DispatchQueue(label: Self.queueLabel(for: restoreIdentifier))
         super.init()
 
         let options: [String: Any]? = Self.restorationOptions(identifier: restoreIdentifier)
@@ -460,6 +497,9 @@ public final class SibionicsCentralTransport: NSObject {
             clearConnectionState()
             central.cancelPeripheralConnection(current)
         }
+        // Every caller is a GATT setup failure (services or characteristics):
+        // the handle cannot serve this sensor, so the next attempt rescans.
+        knownPeripheral = nil
         emit(.disconnected(error))
     }
 
@@ -521,7 +561,15 @@ public final class SibionicsCentralTransport: NSObject {
     // MARK: - Events
 
     private func emit(_ event: SibionicsTransportEvent) {
-        onEvent(event)
+        events.send(event)
+    }
+
+    /// Queue labels appear in crash reports and spindumps, so the caller's text
+    /// is hashed rather than embedded. Deterministic for one identifier.
+    static func queueLabel(for identifier: String) -> String {
+        let digest = SHA256.hash(data: Data(identifier.utf8))
+        let suffix = digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+        return "org.loopkit.SibionicsKit.transport.\(suffix)"
     }
 
     /// Publish power transitions once. A repeated `poweredOn` from CoreBluetooth

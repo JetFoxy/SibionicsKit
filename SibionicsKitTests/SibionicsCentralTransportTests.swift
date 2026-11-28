@@ -129,4 +129,30 @@ final class SibionicsCentralTransportTests: XCTestCase {
             SibionicsAddressResolver.macAddress(fromSystemID: Data([0x0A, 0x1B, 0x2C]))
         )
     }
+
+    func testEventsBeforeHandlerAreDeliveredWhenHandlerIsSet() {
+        var buffer = SibionicsEventBuffer()
+        XCTAssertFalse(buffer.isReady)
+
+        buffer.send(.connected)
+        buffer.send(.servicesResolved)
+
+        var received: [SibionicsTransportEvent] = []
+        buffer.install { received.append($0) }
+
+        XCTAssertTrue(buffer.isReady)
+        XCTAssertEqual(received, [.connected, .servicesResolved])
+
+        buffer.send(.disconnected(nil))
+        XCTAssertEqual(received, [.connected, .servicesResolved, .disconnected(nil)])
+    }
+
+    func testQueueLabelDoesNotContainCallerText() {
+        let label = SibionicsCentralTransport.queueLabel(for: "P00000TEST")
+
+        XCTAssertFalse(label.contains("P00000TEST"))
+        XCTAssertTrue(label.hasPrefix("org.loopkit.SibionicsKit.transport."))
+        XCTAssertEqual(label, SibionicsCentralTransport.queueLabel(for: "P00000TEST"))
+        XCTAssertNotEqual(label, SibionicsCentralTransport.queueLabel(for: "P00000TESU"))
+    }
 }
