@@ -58,9 +58,11 @@ the notice appears once more after it.
 - LoopKit and LoopKitUI built alongside the kit (the kit resolves both frameworks through
   `$(BUILT_PRODUCTS_DIR)`; there is no SwiftPM dependency on LoopKit).
 - The scanning host app must declare `NSCameraUsageDescription` in its `Info.plist`. The kit
-  scans the sensor's label with `AVCaptureSession`; a host without the key is terminated by
-  iOS the moment the scanner opens, so the kit checks for it and shows an explanatory message
-  instead. Adding the key is a host-app requirement, not something the kit can supply.
+  scans the sensor's label with `AVCaptureSession`, accepting the GS1 data matrix and a QR
+  print of the same payload; a host without the key is terminated by iOS the moment the
+  scanner opens, so the kit checks for it and shows an explanatory message instead. Adding the
+  key is a host-app requirement, not something the kit can supply. Pairing never depends on
+  the camera: the serial or the full code can be typed on the scan screen.
 
 ## Provenance
 
@@ -104,6 +106,18 @@ script fixes it after generation (bare `xcodegen generate` leaves the plugin ref
 ```bash
 Scripts/generate-project.sh
 ```
+
+Check that the generated pieces are intact before building or committing:
+
+```bash
+Scripts/verify-generated.sh
+```
+
+It fails when the project or the plugin scheme references the plugin as a
+`.framework` instead of `.loopplugin` (which a bare `xcodegen generate` does),
+when a file under `SibionicsCore/Sources/SibionicsCore/Pipeline/Vendor/` loses its
+`GENERATED — do not edit.` header, or when
+`python3 Scripts/test_port_vendor_cores.py` fails. It needs no CI service.
 
 To build and test outside a Loop app, open `SibionicsKit.xcworkspace`. It references this
 project and a sibling LoopKit checkout; adjust the workspace if your LoopKit checkout lives

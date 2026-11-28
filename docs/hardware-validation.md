@@ -51,11 +51,11 @@ What each column means:
    confirm the sensor connects to the FF30 service. `Pass` means the sensor is paired and
    the app is waiting for the end of warm-up, not reporting a value.
 2. **First reading** — after warm-up ends, a value appears within one reading interval
-   (5 minutes) and continues at 5-minute spacing. Nothing is published during warm-up or
+   (1 minute) and continues at 1-minute spacing. Nothing is published during warm-up or
    while history is replaying. `Pass` means values arrive and no value arrived early.
 3. **24 h run** — leave the app in normal use for 24 hours, including background time. Take
-   the diagnostics export at the end. `Pass` means a sample roughly every 5 minutes with no
-   gap longer than 10 minutes, no crash, and no repeated sample times in the host's glucose
+   the diagnostics export at the end. `Pass` means a sample roughly every 1 minute with no
+   gap longer than 3 minutes, no crash, and no repeated sample times in the host's glucose
    history.
 4. **Airplane-mode reconnect** — with readings flowing, enable airplane mode for 10 minutes,
    then disable it. `Pass` means the kit reconnects within 5 minutes, replays the missing
@@ -137,8 +137,10 @@ performed; no sensor was attached. The owner runs this on a device that already 
 active sensor from the previous SiBionics driver:
 
 1. Install the new build over the old one and open the sensor settings.
-2. Confirm the "restoring history" state appears and the cursor from the previous manager is
-   present (the new manager keeps `SiBionicsCGMManager` as its identifier).
+2. Confirm the "restoring history" state appears without tapping anything: the first connect
+   starts the replay from the sensor's first minute, and no value is published from the cold
+   pipeline before the replay is contiguous. The cursor from the previous manager is present
+   (the new manager keeps `SiBionicsCGMManager` as its identifier).
 3. Confirm one live reading arrives after the replay.
 4. Confirm the calibration-drop notice appeared once, with the first published reading, and
    that acknowledging it keeps it dismissed for the current session epoch. The acknowledgement
@@ -162,9 +164,9 @@ attestation. `Unverified` is kept only where the evidence genuinely does not exi
 repository; it is not a `no`, but it must be closed before a release is claimed.
 
 Result: **nine of ten items pass; one is `Unverified`** (`Conservative, gated writes`: the
-maintenance reset ships enabled and has never run on a sensor). The capture origin is a dated
-owner attestation. No security finding has surfaced from this work, so there is nothing to
-disclose.
+maintenance reset is off by default and has never run on a sensor). The capture origin is a
+dated owner attestation. No security finding has surfaced from this work, so there is nothing
+to disclose.
 
 | Check | Result | Evidence | Residual |
 | --- | --- | --- | --- |
@@ -173,7 +175,7 @@ disclose.
 | No device/infrastructure abuse | Pass | One BLE central per sensor: it scans for the FF30 service with `AllowDuplicates: false`, connects, subscribes, and disconnects only its own peripheral (`SibionicsKit/SibionicsCentralTransport.swift:445-449, 279, 394`). No jamming, scan flooding, scraping or forced-disconnect code, and no call that could disconnect another app's link. No backend traffic. | None. |
 | No shipped deception of vendor systems | Pass | No cloud or companion service exists in the kit, so there is no origin or identity to forge and no access control to defeat. The V120 handshake presents the variant's product-line application identifier to the user's own sensor — what the official app presents for that hardware — and `NOTICE` documents it. No bond or identity spoofing. | None. |
 | Don't ship vendor master secrets | Pass | Only the five product-line app IDs and registration keys ship (`SibionicsCore/Sources/SibionicsCore/Setup/SibionicsVariant.swift:25-48`), all already public in JugglucoNG per `NOTICE`; no firmware image, signing key or backend credential is in the tree. The per-user material (serial, address, probe code) is an identifier of the user's own sensor, not a credential: the sensor accepts the connection without a user secret, so knowing the serial grants no access. Log lines carry a hashed identifier (`SibionicsKit/SibionicsLogger.swift`). | The serial and address are persisted in LoopKit's `rawState`, which travels with app backups, rather than in the Keychain. That is a privacy consideration, not a leaked secret: no session key, password or backend credential is persisted. If a future protocol adds one, it belongs in secure storage. |
-| Conservative, gated writes | Unverified | The only state-changing command is the SIBIONICS2 maintenance reset; the other writes are the V120 handshake/authentication frames and history requests that every connection needs. The reset is gated by `SibionicsResetPolicy` (22-day window, 4-hour lead, 2-hour postpone, glucose 80–180 mg/dL, rate at most 2 mg/dL/min, six-hour backoff; only SIBIONICS2 can enable it) and is covered by `SibionicsResetPolicyTests` and the manager tests. It ships enabled and has never been exercised on a sensor. | The checklist requires an irreversible write to be exercised on hardware before it is trusted. Closes with the first hardware row that runs a reset; until then this row stays `Unverified`. |
+| Conservative, gated writes | Unverified | The only state-changing command is the SIBIONICS2 maintenance reset; the other writes are the V120 handshake/authentication frames and history requests that every connection needs. The reset is off for a sensor this build has never driven: a fresh SIBIONICS2 state starts at `SibionicsResetPolicy.defaultDays` (disabled) and only an explicit settings toggle persists a day count. When it is enabled, `SibionicsResetPolicy` decides when it is due (22-day window, 4-hour lead) and an automatic write happens only inside the comfort gate (glucose 80–180 mg/dL, rate at most 2 mg/dL/min, six-hour backoff, no postponement). A due reminder is persisted, published as a CGM event and shown as a status highlight; it can be postponed for two hours, and the postponement is persisted. A `forced` decision at the end of the expected lifetime, or a disabled setting, never writes: it shows a persistent warning for the user to act on. Covered by `SibionicsResetPolicyTests` and the manager tests. It has never been exercised on a sensor. | The checklist requires an irreversible write to be exercised on hardware before it is trusted. Closes with the first hardware row that runs a reset; until then this row stays `Unverified`. |
 | Fail-safe | Pass | Publication requires a finite pipeline value inside 39–500 mg/dL, past warm-up, with no replay in flight and a non-terminal session; a reading older than 15 minutes cannot move the reset comfort gate; a wrong-variant counter and bounded replay/GATT watchdogs turn ambiguity into no value rather than a guess. Tests: `SibionicsCGMManagerTests`, `SibionicsConnectionSessionTests`, `SibionicsResetPolicyTests`. | None. |
 | Honest labelling | Pass | `README.md` states unofficial, no affiliation or endorsement, no accuracy claim, prerelease and no hardware row; the UI marks every variant experimental and refuses to pair without explicit confirmation (`SibionicsKitUI/SibionicsSettingsViewModel.swift:303-307`); no screen imitates the official app's identity to the user. | None; the `Not run` matrix is the honest limit. |
 | Open and non-commercial | Pass | MIT (`LICENSE`), full source, and no telemetry, analytics, advertising or payment code; `NOTICE` records the provenance and the written grant. | None. |
