@@ -192,6 +192,30 @@ public enum SibionicsHandshake {
         return SibionicsKeys.encrypt(packet)
     }
 
+    /// Chinese data request: `[AA 55 07, index u16 LE, reversed MAC(6),
+    /// 8 zero bytes, checksum]`, 20 bytes, plaintext (the Chinese family has no
+    /// RC4 layer). Ported from Kotlin's `buildChineseDataRequest`.
+    ///
+    /// Unlike the V120 builder, this one raises the index to at least 1
+    /// (`max(lastIndex, 1).coerceIn(1, 0xFFFF)`); the upper bound is still
+    /// `0xFFFF`. A nil or non-6-byte address becomes six zero bytes.
+    public static func chineseDataRequest(lastIndex: Int, address: [UInt8]?) -> [UInt8] {
+        let mac = address.flatMap { $0.count == 6 ? $0 : nil }
+            ?? [UInt8](repeating: 0, count: 6)
+        let index = min(max(lastIndex, 1), 0xFFFF)
+
+        var packet = [UInt8](repeating: 0, count: 20)
+        packet[0] = 0xAA
+        packet[1] = 0x55
+        packet[2] = 0x07
+        packet[3] = UInt8(index & 0xFF)
+        packet[4] = UInt8((index >> 8) & 0xFF)
+        for i in 0 ..< 6 { packet[5 + i] = mac[5 - i] }
+        packet[19] = SibionicsKeys.checksum(Array(packet[0 ..< 19]))
+
+        return packet
+    }
+
     /// V120 reset, written as-is to FF32 (no RC4 layer). Matches the verified
     /// `buildGs1ResetPacket()` capture.
     public static func reset() -> [UInt8] {

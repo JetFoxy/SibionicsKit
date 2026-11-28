@@ -223,6 +223,37 @@ final class SibionicsPacketBuilderTests: XCTestCase {
         XCTAssertTrue(SibionicsKeys.verifyChecksum(plaintext))
     }
 
+    /// Kotlin's `buildChineseDataRequest` raises index 0 to 1, producing the
+    /// same `AA 55 07 01 00 … F9` frame Task 7 pins at the framing level.
+    func testChineseDataRequestIndexZeroClampsToOne() {
+        var expected: [UInt8] = [0xAA, 0x55, 0x07, 0x01, 0x00]
+        expected.append(contentsOf: [UInt8](repeating: 0, count: 14))
+        expected.append(0xF9)
+        XCTAssertEqual(SibionicsHandshake.chineseDataRequest(lastIndex: 0, address: nil), expected)
+    }
+
+    /// The six-byte address is reversed into `p[5..10]`, and the checksum closes.
+    func testChineseDataRequestWithMAC() {
+        let mac: [UInt8] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]
+        let packet = SibionicsHandshake.chineseDataRequest(lastIndex: 0x1234, address: mac)
+
+        XCTAssertEqual(packet.count, 20, "Chinese data request must be exactly 20 bytes")
+        XCTAssertEqual(Array(packet[0 ..< 3]), [0xAA, 0x55, 0x07])
+        XCTAssertEqual(Array(packet[3 ..< 5]), [0x34, 0x12], "Index u16 LE")
+        XCTAssertEqual(Array(packet[5 ..< 11]), [0x66, 0x55, 0x44, 0x33, 0x22, 0x11], "Reversed MAC")
+        XCTAssertEqual(Array(packet[11 ..< 19]), [UInt8](repeating: 0, count: 8), "Zero padding")
+        XCTAssertEqual(packet[19], 0x4F)
+        XCTAssertEqual(packet.reduce(UInt8(0)) { $0 &+ $1 }, 0, "Checksum must close the frame")
+    }
+
+    /// Kotlin's `coerceIn` clamps the upper bound to `0xFFFF`.
+    func testChineseDataRequestClampsAboveUInt16Max() {
+        let packet = SibionicsHandshake.chineseDataRequest(lastIndex: 0x1_0000, address: nil)
+        XCTAssertEqual(Array(packet[3 ..< 5]), [0xFF, 0xFF])
+        XCTAssertEqual(packet[19], 0xFC)
+        XCTAssertEqual(packet.reduce(UInt8(0)) { $0 &+ $1 }, 0, "Checksum must close the frame")
+    }
+
     func testResetPacketSize() {
         let packet = SibionicsHandshake.reset()
         XCTAssertEqual(packet.count, 4, "Reset packet should be 4 bytes")
