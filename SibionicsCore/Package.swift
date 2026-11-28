@@ -15,6 +15,10 @@ let package = Package(
             name: "SibionicsCore",
             exclude: ["Pipeline/Vendor/NOTICE"]
         ),
-        .testTarget(name: "SibionicsCoreTests", dependencies: ["SibionicsCore"]),
+        .testTarget(
+            name: "SibionicsCoreTests",
+            dependencies: ["SibionicsCore"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )
