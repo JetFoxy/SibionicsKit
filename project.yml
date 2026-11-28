@@ -1,0 +1,81 @@
+name: SibionicsKit
+options:
+  bundleIdPrefix: org.loopkit
+  deploymentTarget:
+    iOS: "17.6"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.6"
+    CLANG_ENABLE_MODULES: YES
+    GENERATE_INFOPLIST_FILE: YES
+    DEFINES_MODULE: YES
+    SKIP_INSTALL: YES
+    # LoopKit / LoopKitUI are framework targets of the sibling LoopKit project in the
+    # harness workspace. They land in the shared BUILT_PRODUCTS_DIR, so the kit resolves
+    # them there instead of through a SwiftPM dependency (LoopKit's Package.swift is broken).
+    FRAMEWORK_SEARCH_PATHS: $(inherited) $(BUILT_PRODUCTS_DIR)
+
+packages:
+  SibionicsCore:
+    path: SibionicsCore
+
+targets:
+  SibionicsKit:
+    type: framework
+    platform: iOS
+    scheme:
+      testTargets:
+        - SibionicsKitTests
+    sources:
+      - path: SibionicsKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.loopkit.SibionicsKit
+    dependencies:
+      - package: SibionicsCore
+      - framework: LoopKit.framework
+        embed: false
+
+  SibionicsKitUI:
+    type: framework
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: SibionicsKitUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.loopkit.SibionicsKitUI
+    dependencies:
+      - target: SibionicsKit
+        embed: false
+      - package: SibionicsCore
+      - framework: LoopKit.framework
+        embed: false
+      - framework: LoopKitUI.framework
+        embed: false
+
+  SibionicsKitPlugin:
+    type: framework
+    platform: iOS
+    sources:
+      - path: SibionicsKitPlugin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.loopkit.SibionicsKitPlugin
+        WRAPPER_EXTENSION: loopplugin
+
+  SibionicsKitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SibionicsKitTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.loopkit.SibionicsKitTests
+    dependencies:
+      - target: SibionicsKit
+      - target: SibionicsKitUI
