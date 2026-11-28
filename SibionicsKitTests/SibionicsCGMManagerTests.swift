@@ -229,6 +229,33 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertGreaterThan(fetch(manager).count, 0)
     }
 
+    func testUnverifiedPersistedStartStillSuppressesWarmup() {
+        let clock = Clock()
+        // The legacy manager guessed a start at pairing. It is three hours old
+        // and unverified; the reading-derived start is what warm-up must use.
+        let guessedStart = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: guessedStart,
+            startVerified: false
+        )
+        driveToStreaming(transport)
+
+        let base = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 5))
+        ))
+
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
+
+        // The guess was replaced by the sensor's own first-reading start, and
+        // that start is now verified.
+        XCTAssertTrue(manager.currentState.sessionStartVerified)
+        XCTAssertEqual(manager.currentState.sessionStart, clock.date.addingTimeInterval(-60))
+    }
+
     // MARK: - Lifetime
 
     func testLifetimeComesFromVariant() throws {
@@ -253,6 +280,32 @@ final class SibionicsCGMManagerTests: XCTestCase {
         // An unverified start is not a lifetime. The UI shows "Unknown".
         let (unverified, _) = makeManager(clock: clock, start: euStart, startVerified: false)
         XCTAssertNil(unverified.cgmLifecycleProgress)
+    }
+
+    func testPhoneClockStartIsNotMarkedVerified() {
+        let clock = Clock()
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: clock.date.addingTimeInterval(-3 * 60 * 60),
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        // A confirmed restart whose event time is zero. The session policy
+        // substitutes the caller's clock for the start; it is not a sensor
+        // start and must not become a lifetime or reset anchor.
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: 0, entries: entries(count: 1))
+        ))
+
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertEqual(manager.session.sessionStart, clock.date)
+        XCTAssertFalse(manager.session.sessionStartVerified)
+        XCTAssertEqual(manager.currentState.sessionStart, clock.date)
+        XCTAssertFalse(manager.currentState.sessionStartVerified)
+        XCTAssertNil(manager.cgmLifecycleProgress)
     }
 
     // MARK: - Status
@@ -478,6 +531,37 @@ final class SibionicsCGMManagerTests: XCTestCase {
         clock.date = clock.date.addingTimeInterval(200)
         manager.tick()
         XCTAssertEqual(manager.session.status, .failed("History restore timed out"))
+    }
+
+    func testSyncIdentifierChangesAcrossSessionRestart() {
+        let clock = Clock()
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: clock.date.addingTimeInterval(-3 * 60 * 60),
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        let before = manager.syncIdentifier(index: 5)
+        XCTAssertTrue(before.hasPrefix("sibionics-"))
+
+        // A live index below the cursor is a restart: the new session starts
+        // again at index 1, so the same index must not reuse the old identity.
+        let base = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 1))
+        ))
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+
+        let after = manager.syncIdentifier(index: 5)
+        XCTAssertNotEqual(before, after)
+
+        // The epoch is the persisted session start, so relaunching the same
+        // session keeps the identifiers LoopKit and HealthKit already hold.
+        let (relaunched, _) = makeManager(state: manager.currentState, clock: clock)
+        XCTAssertEqual(relaunched.syncIdentifier(index: 5), after)
     }
 
     func testReadingArrivalResetsWrongVariantCounter() {

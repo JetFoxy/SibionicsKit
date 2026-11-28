@@ -157,7 +157,10 @@ public final class SibionicsCGMManager: CGMManager {
         self.session = SibionicsConnectionSession(
             identity: restoredState.identity,
             protocolMode: restoredState.protocolMode,
-            sessionStart: restoredState.sessionStart,
+            // An unverified start is a pairing-time guess. The session must
+            // derive the start from the sensor's own first reading instead of
+            // trusting it, or the warm-up gate silently disappears.
+            sessionStart: restoredState.sessionStartVerified ? restoredState.sessionStart : nil,
             now: now
         )
         self.now = now
@@ -597,7 +600,7 @@ public final class SibionicsCGMManager: CGMManager {
                 trendRate: nil,
                 isDisplayOnly: false,
                 wasUserEntered: false,
-                syncIdentifier: "sibionics-\(sampleIdentifierPrefix)-\(sample.index)",
+                syncIdentifier: syncIdentifierLocked(index: sample.index),
                 syncVersion: 1,
                 device: device,
                 isBackfill: !Self.isCurrent(sample.at, now: now)
@@ -627,9 +630,17 @@ public final class SibionicsCGMManager: CGMManager {
             if state.lastIndex != session.lastIndex {
                 state.lastIndex = session.lastIndex
             }
-            if let start = session.sessionStart, start != state.sessionStart {
-                state.sessionStart = start
-                state.sessionStartVerified = true
+            if let start = session.sessionStart {
+                if start != state.sessionStart {
+                    // A new tracked session (a restart, or the first reading of
+                    // a fresh sensor) replaces the stored start. Its verified
+                    // flag is the session's, so a clock-filled start stays
+                    // unverified.
+                    state.sessionStart = start
+                    state.sessionStartVerified = session.sessionStartVerified
+                } else if session.sessionStartVerified {
+                    state.sessionStartVerified = true
+                }
             }
         }
     }
@@ -707,16 +718,17 @@ public final class SibionicsCGMManager: CGMManager {
     }
 
     /// The start the manager may use as fact: a persisted verified start, or
-    /// the one the session derived from an actual reading when no start had
-    /// been stored yet. A pairing-time placeholder stays unverified forever.
+    /// one the session derived from an actual reading. A pairing-time
+    /// placeholder stays unverified forever, and an unverified persisted start
+    /// never disables the warm-up gate.
     private func verifiedSessionStart() -> Date? {
-        if state.sessionStartVerified {
-            return state.sessionStart
+        if state.sessionStartVerified, let start = state.sessionStart {
+            return start
         }
-        guard state.sessionStart == nil, let inferred = session.sessionStart else {
-            return nil
+        if session.sessionStartVerified, let start = session.sessionStart {
+            return start
         }
-        return inferred
+        return nil
     }
 
     private static func isCommunication(_ event: SibionicsTransportEvent) -> Bool {
@@ -873,6 +885,23 @@ public final class SibionicsCGMManager: CGMManager {
               value <= maximumGlucoseMgdl
         else { return nil }
         return value
+    }
+
+    /// The sample identity LoopKit and HealthKit de-duplicate on.
+    ///
+    /// A sensor restart resets its index to 1, so the index alone would make the
+    /// new session collide with records the previous session already wrote. The
+    /// epoch is the tracked session start's whole-second timestamp: it changes
+    /// on every restart and is persisted with the session, so a relaunch of the
+    /// same session keeps the same identifiers.
+    func syncIdentifier(index: Int) -> String {
+        withLock { syncIdentifierLocked(index: index) }
+    }
+
+    private func syncIdentifierLocked(index: Int) -> String {
+        let start = session.sessionStart ?? state.sessionStart
+        let epoch = start.map { String(Int($0.timeIntervalSince1970.rounded())) } ?? "unknown"
+        return "sibionics-\(sampleIdentifierPrefix)-\(epoch)-\(index)"
     }
 
     private func withLock<T>(_ body: () -> T) -> T {

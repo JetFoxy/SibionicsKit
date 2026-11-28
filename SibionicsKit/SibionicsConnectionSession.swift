@@ -63,6 +63,10 @@ public final class SibionicsConnectionSession {
     /// The tracked session start, adopted by the manager for lifetime and
     /// warm-up arithmetic. A reading-derived start is the sensor's own.
     public private(set) var sessionStart: Date?
+    /// Whether ``sessionStart`` came from sensor samples. A confirmed restart
+    /// whose sample has no usable event time falls back to the caller's clock;
+    /// that value is not a sensor start and must not be treated as one.
+    public private(set) var sessionStartVerified = false
     private var lastSeen: Date?
     private var restoringHistory = false
     private var requestedData = false
@@ -192,6 +196,7 @@ public final class SibionicsConnectionSession {
             now: now()
         ) {
             sessionStart = newStart
+            sessionStartVerified = Self.isSensorDerived(start: newStart, readings: readings)
             lastIndex = 0
             restoringHistory = true
             updateLastSeen(readings)
@@ -208,6 +213,7 @@ public final class SibionicsConnectionSession {
                 index: first.index,
                 eventTime: first.eventTime
             )
+            sessionStartVerified = first.eventTime.timeIntervalSince1970 > 0
         }
         updateLastSeen(readings)
         advanceCursor(readings)
@@ -685,6 +691,23 @@ public final class SibionicsConnectionSession {
     private func advanceCursor(_ readings: [SibionicsReading]) {
         guard let maximum = readings.map(\.index).max(), maximum >= 0 else { return }
         lastIndex = max(lastIndex, maximum + 1)
+    }
+
+    /// Whether a start the policy returned can be reproduced from a reading's
+    /// own event time. `restartedSessionStart` substitutes the caller's clock
+    /// for a confirmed restart whose event time is zero or negative; that
+    /// substitute is not a sensor start.
+    private static func isSensorDerived(
+        start: Date,
+        readings: [SibionicsReading]
+    ) -> Bool {
+        readings.contains { reading in
+            reading.eventTime.timeIntervalSince1970 > 0
+                && SibionicsSessionPolicy.impliedStart(
+                    index: reading.index,
+                    eventTime: reading.eventTime
+                ) == start
+        }
     }
 
     private func updateLastSeen(_ readings: [SibionicsReading]) {
