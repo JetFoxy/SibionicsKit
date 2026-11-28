@@ -15,11 +15,10 @@ public enum SibionicsResetPolicy {
     /// `ENABLED_DAYS`
     public static let enabledDays = 22
 
-    /// `DISABLED_DAYS`. The Kotlin original persists `300` as its disabled
-    /// sentinel; this port persists `0`, because every stored value is written
-    /// by this code and there is no Kotlin store to migrate. Disabled is
-    /// `isEnabled == false` either way.
-    public static let disabledDays = 0
+    /// `DISABLED_DAYS`. `300` is Kotlin's disabled sentinel and is compared for
+    /// equality in `normalizedDays`, so a persisted `300` must stay disabled
+    /// instead of falling through to the 22-day default.
+    public static let disabledDays = 300
 
     /// `REMINDER_LEAD_MS`: the reminder, and the reset window, open this early.
     public static let reminderLead: TimeInterval = 4 * 60 * 60
@@ -104,6 +103,11 @@ public enum SibionicsResetPolicy {
     /// - Inside the window a reset is allowed only when glucose is between
     ///   80 and 180 mg/dL inclusive and the rate is at most 2 mg/dL/min in
     ///   either direction; both values must be finite.
+    ///
+    /// A disabled setting suppresses `resetNow`, not `showReminder`: Kotlin
+    /// computes the reminder from the fallback due date before checking
+    /// `isEnabled`, and this port keeps that behaviour for parity. Callers that
+    /// do not want a reminder for a disabled reset filter it themselves.
     ///
     /// `nil` for `postponedUntil` or `lastReminderAt` replaces Kotlin's `0`
     /// sentinel for "not postponed" and "never reminded".

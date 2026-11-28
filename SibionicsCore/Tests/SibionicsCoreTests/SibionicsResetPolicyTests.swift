@@ -39,7 +39,6 @@ final class SibionicsResetPolicyTests: XCTestCase {
 
     func testDaysAreClampedToTwentyTwo() {
         XCTAssertEqual(SibionicsResetPolicy.enabledDays, 22)
-        XCTAssertEqual(SibionicsResetPolicy.disabledDays, 0)
 
         XCTAssertEqual(
             SibionicsResetPolicy.normalizedDays(
@@ -80,8 +79,8 @@ final class SibionicsResetPolicyTests: XCTestCase {
                 persistedDays: 0,
                 hasPersistedSetting: true
             ),
-            0,
-            "a persisted disabled setting stays disabled"
+            22,
+            "0 is not the disabled sentinel and falls back to the default"
         )
         XCTAssertEqual(
             SibionicsResetPolicy.normalizedDays(
@@ -94,6 +93,21 @@ final class SibionicsResetPolicyTests: XCTestCase {
         )
     }
 
+    func testDisabledSentinelIsThreeHundred() {
+        XCTAssertEqual(SibionicsResetPolicy.disabledDays, 300)
+        XCTAssertFalse(SibionicsResetPolicy.isEnabled(SibionicsResetPolicy.disabledDays))
+    }
+
+    func testPersistedThreeHundredStaysDisabled() {
+        let days = SibionicsResetPolicy.normalizedDays(
+            variant: .sibionics2,
+            persistedDays: 300,
+            hasPersistedSetting: true
+        )
+        XCTAssertEqual(days, SibionicsResetPolicy.disabledDays)
+        XCTAssertFalse(SibionicsResetPolicy.isEnabled(days))
+    }
+
     func testDisabledForNonSibionics2Variants() {
         for variant in SibionicsVariant.allCases where variant != .sibionics2 {
             XCTAssertEqual(
@@ -102,16 +116,16 @@ final class SibionicsResetPolicyTests: XCTestCase {
                     persistedDays: 22,
                     hasPersistedSetting: true
                 ),
-                0,
+                SibionicsResetPolicy.disabledDays,
                 "\(variant) has no reset path"
             )
             XCTAssertEqual(
                 SibionicsResetPolicy.normalizedDays(
                     variant: variant,
-                    persistedDays: 0,
+                    persistedDays: SibionicsResetPolicy.disabledDays,
                     hasPersistedSetting: false
                 ),
-                0,
+                SibionicsResetPolicy.disabledDays,
                 "\(variant) has no reset path even without a persisted setting"
             )
         }
