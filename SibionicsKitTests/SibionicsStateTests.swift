@@ -263,6 +263,7 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(state.lastReadingAt, sessionStart.addingTimeInterval(1234 * 60))
         XCTAssertEqual(state.sensitivity, 1.27)
         XCTAssertTrue(state.sessionStartVerified)
+        XCTAssertTrue(state.migratedFromLegacy == true)
     }
 
     func testVerifiedStartIsMigrated() throws {

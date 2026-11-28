@@ -42,6 +42,10 @@ public struct SibionicsState: Codable, Equatable {
     /// a future acknowledgement state can be added without changing the
     /// encoding of existing values.
     public var lastResetResult: String?
+    /// True when the state was migrated from the previous TrioSensorKit driver.
+    /// It survives persistence so the UI can still show the calibration-drop
+    /// notice after the manager has begun rebuilding the journal.
+    public var migratedFromLegacy: Bool?
     public var pipeline: Data?
 
     /// - Parameters:
@@ -70,6 +74,7 @@ public struct SibionicsState: Codable, Equatable {
         lastReminderAt: Date? = nil,
         lastResetAt: Date? = nil,
         lastResetResult: String? = nil,
+        migratedFromLegacy: Bool? = nil,
         pipeline: SibionicsPipelineSnapshot? = nil
     ) {
         let resolvedVariant = variant ?? identity.variant
@@ -98,6 +103,7 @@ public struct SibionicsState: Codable, Equatable {
         self.lastReminderAt = lastReminderAt
         self.lastResetAt = lastResetAt
         self.lastResetResult = lastResetResult
+        self.migratedFromLegacy = migratedFromLegacy
         self.pipeline = pipeline?.data
     }
 
@@ -284,7 +290,8 @@ public enum SibionicsStateDecoder {
             sessionStartVerified: (raw["sensorStartDateVerified"] as? Bool) ?? false,
             lastIndex: lastIndex,
             lastGlucoseMgdl: lastGlucose,
-            lastReadingAt: lastReadingAt
+            lastReadingAt: lastReadingAt,
+            migratedFromLegacy: true
         )
     }
 

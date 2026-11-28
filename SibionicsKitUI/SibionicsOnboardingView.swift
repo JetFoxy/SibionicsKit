@@ -1,0 +1,494 @@
+import LoopKit
+import LoopKitUI
+import SibionicsCore
+import SibionicsKit
+import SwiftUI
+
+/// The pairing wizard and the post-pair status screen.
+///
+/// Order is fixed (R62): model, QR, identity, pairing, then warm-up or a
+/// restoring-history progress. The view holds no state of its own; every
+/// transition is a published fact on ``SibionicsSettingsViewModel``.
+struct SibionicsOnboardingView: View {
+    @ObservedObject var viewModel: SibionicsSettingsViewModel
+    let didFinish: () -> Void
+    let didCancel: () -> Void
+
+    var body: some View {
+        content
+            .navigationTitle(navigationTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if viewModel.step != .progress {
+                        Button(String(
+                            localized: "Cancel",
+                            comment: "Onboarding toolbar: leave pairing before it starts"
+                        ), action: didCancel)
+                    }
+                }
+                if viewModel.step == .progress {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(String(
+                            localized: "Done",
+                            comment: "Onboarding toolbar: finish after pairing"
+                        ), action: didFinish)
+                    }
+                }
+            }
+            .alert(
+                String(
+                    localized: "Restore sensor history",
+                    comment: "Upgrade notice title: the sensor's history must be replayed"
+                ),
+                isPresented: upgradeNoticeBinding
+            ) {
+                Button(String(
+                    localized: "Restore history",
+                    comment: "Upgrade notice button: acknowledge and start the replay"
+                )) {
+                    viewModel.acknowledgeUpgradeNotice()
+                }
+            } message: {
+                Text(String(
+                    localized: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. To avoid a gap, the sensor's stored history is downloaded before the first new reading. This can take a few minutes.",
+                    comment: "Upgrade notice: explains why calibration points are dropped and history is replayed"
+                ))
+            }
+            .confirmationDialog(
+                String(
+                    localized: "Experimental sensor model",
+                    comment: "Experimental confirmation: dialog title"
+                ),
+                isPresented: $viewModel.showsExperimentalConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button(String(
+                    localized: "Pair anyway",
+                    comment: "Experimental confirmation: proceed despite the missing hardware validation"
+                ), role: .destructive) {
+                    viewModel.confirmExperimentalVariant()
+                    viewModel.pair()
+                }
+                Button(String(
+                    localized: "Cancel",
+                    comment: "Experimental confirmation: do not pair"
+                ), role: .cancel) {}
+            } message: {
+                Text(String(
+                    localized: "This model has not been tested on real hardware. It may not produce readings. Only pair it if you have a working alternative.",
+                    comment: "Experimental confirmation: the consequence of pairing an unverified model"
+                ))
+            }
+            .onAppear { viewModel.refresh() }
+            .task(id: viewModel.step) {
+                // Replay progress is not a status change, so the screen polls
+                // while the post-pair progress is visible.
+                while !Task.isCancelled, viewModel.step == .progress {
+                    viewModel.refresh()
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                }
+            }
+    }
+
+    private var navigationTitle: String {
+        switch viewModel.step {
+        case .chooseVariant:
+            return String(
+                localized: "Add Sensor",
+                comment: "Onboarding title: sensor model selection"
+            )
+        case .scanQR:
+            return String(
+                localized: "Scan Sensor",
+                comment: "Onboarding title: QR scanner"
+            )
+        case .review:
+            return String(
+                localized: "Confirm Sensor",
+                comment: "Onboarding title: identity review"
+            )
+        case .progress:
+            return String(
+                localized: "Sensor",
+                comment: "Onboarding title: post-pair progress"
+            )
+        }
+    }
+
+    private var upgradeNoticeBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.needsUpgradeNotice },
+            set: { shown in
+                if !shown { viewModel.acknowledgeUpgradeNotice() }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch viewModel.step {
+        case .chooseVariant:
+            variantSection
+        case .scanQR:
+            scannerSection
+        case let .review(identity):
+            reviewSection(identity)
+        case .progress:
+            progressSection
+        }
+    }
+
+    // MARK: - Model
+
+    private var variantSection: some View {
+        List {
+            Section {
+                Text(String(
+                    localized: "Choose the sensor model printed on the package. It is fixed for the sensor's whole life; a wrong choice does not pair.",
+                    comment: "Onboarding: explains the model choice"
+                ))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+
+            Section(String(
+                localized: "Sensor model",
+                comment: "Onboarding: section title for the model picker"
+            )) {
+                ForEach(SibionicsVariant.allCases, id: \.rawValue) { variant in
+                    Button {
+                        viewModel.selectVariant(variant)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(variant.displayName)
+                                    .foregroundStyle(.primary)
+                                if !variant.isHardwareVerified {
+                                    Text(String(
+                                        localized: "Experimental — not tested on real hardware",
+                                        comment: "Onboarding: model row badge for an unverified variant"
+                                    ))
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                }
+                            }
+                            Spacer()
+                            if viewModel.selectedVariant == variant {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                    .accessibilityAddTraits(
+                        viewModel.selectedVariant == variant ? .isSelected : []
+                    )
+                }
+            }
+
+            Section {
+                Button {
+                    viewModel.beginScanning()
+                } label: {
+                    Label(
+                        String(
+                            localized: "Scan sensor label",
+                            comment: "Onboarding: continue from model choice to the QR scanner"
+                        ),
+                        systemImage: "qrcode.viewfinder"
+                    )
+                }
+            }
+
+            Section {
+                unofficialFooter
+            }
+        }
+    }
+
+    // MARK: - QR scanner
+
+    private var scannerSection: some View {
+        ZStack(alignment: .bottom) {
+            SibionicsQRScannerView(
+                onScan: { viewModel.submitQR($0) },
+                onFailure: { message in
+                    // The message is set through the same field the rejected
+                    // codes use, so the screen explains a camera problem
+                    // exactly like it explains a bad code.
+                    viewModel.reportScannerFailure(message)
+                }
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                Text(String(
+                    localized: "Scan the GS1 data-matrix on the sensor package.",
+                    comment: "Onboarding: scanner instruction"
+                ))
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
+
+                if let error = viewModel.errorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(10)
+                        .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal)
+                }
+
+                Button {
+                    viewModel.returnToVariantSelection()
+                } label: {
+                    Text(String(
+                        localized: "Choose another model",
+                        comment: "Onboarding: leave the scanner and change the model"
+                    ))
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+            }
+            .padding(.bottom, 28)
+        }
+    }
+
+    // MARK: - Identity review
+
+    private func reviewSection(_ identity: SibionicsIdentity) -> some View {
+        List {
+            Section(String(
+                localized: "Sensor",
+                comment: "Onboarding review: section title for the scanned identity"
+            )) {
+                identityRow(
+                    String(localized: "Model", comment: "Onboarding review: sensor model row"),
+                    value: identity.variant.displayName
+                )
+                identityRow(
+                    String(localized: "Sensor", comment: "Onboarding review: sensor serial row"),
+                    value: identity.serial
+                )
+                if !identity.batch.isEmpty {
+                    identityRow(
+                        String(localized: "Batch", comment: "Onboarding review: sensor batch row"),
+                        value: identity.batch
+                    )
+                }
+                identityRow(
+                    String(localized: "Short code", comment: "Onboarding review: derived short code row"),
+                    value: identity.shortCode
+                )
+            }
+
+            if !identity.variant.isHardwareVerified, !viewModel.isExperimentalConfirmed {
+                Section {
+                    Label {
+                        Text(String(
+                            localized: "This model is experimental and has not been tested on real hardware. Confirm before pairing.",
+                            comment: "Onboarding review: experimental warning before pairing"
+                        ))
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    viewModel.pair()
+                } label: {
+                    Label(
+                        String(
+                            localized: "Pair sensor",
+                            comment: "Onboarding review: create the CGM manager"
+                        ),
+                        systemImage: "link"
+                    )
+                }
+            } footer: {
+                Text(String(
+                    localized: "Warm-up takes about two hours. Readings are not available until it ends.",
+                    comment: "Onboarding review: what happens after pairing"
+                ))
+            }
+
+            Section {
+                unofficialFooter
+            }
+        }
+    }
+
+    private func identityRow(_ title: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
+    }
+
+    // MARK: - Progress
+
+    private var progressSection: some View {
+        List {
+            Section {
+                switch viewModel.activity {
+                case .connecting, .none:
+                    progressRow(
+                        title: String(
+                            localized: "Connecting to the sensor…",
+                            comment: "Post-pair status: link is being established"
+                        ),
+                        detail: String(
+                            localized: "Keep the app open and the sensor nearby.",
+                            comment: "Post-pair status: instruction while connecting"
+                        ),
+                        value: nil
+                    )
+                case let .warmUp(endsAt):
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        progressRow(
+                            title: String(
+                                localized: "Sensor warm-up",
+                                comment: "Post-pair status: the vendor warm-up is running"
+                            ),
+                            detail: warmupDetail(endsAt: endsAt, now: context.date),
+                            value: endsAt.map { warmupFraction(endsAt: $0, now: context.date) }
+                        )
+                    }
+                case let .restoringHistory(progress):
+                    progressRow(
+                        title: String(
+                            localized: "Restoring history",
+                            comment: "Post-pair status: history replay in progress"
+                        ),
+                        detail: String(
+                            localized: "The sensor's stored history is downloading. No readings are shown until this finishes. You can close this screen; the restore continues.",
+                            comment: "Post-pair status: explains why no reading is visible during the replay"
+                        ),
+                        value: progress
+                    )
+                case .ready:
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(String(
+                                localized: "Sensor connected",
+                                comment: "Post-pair status: the manager is ready"
+                            ))
+                            .font(.headline)
+                            Text(String(
+                                localized: "Readings will appear in Trio as they arrive.",
+                                comment: "Post-pair status: what happens next"
+                            ))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                case let .failed(message):
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(String(
+                                localized: "The sensor could not start",
+                                comment: "Post-pair status: failure title"
+                            ))
+                            .font(.headline)
+                            Text(message)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            if viewModel.manager?.needsUpgradeReplay == true, !viewModel.needsUpgradeNotice {
+                Section {
+                    Button {
+                        viewModel.acknowledgeUpgradeNotice()
+                    } label: {
+                        Label(
+                            String(
+                                localized: "Restore sensor history",
+                                comment: "Post-pair action: start the upgrade replay"
+                            ),
+                            systemImage: "arrow.clockwise"
+                        )
+                    }
+                }
+            }
+
+            Section {
+                unofficialFooter
+            }
+        }
+    }
+
+    private func progressRow(title: String, detail: String, value: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+            if let value {
+                ProgressView(value: value)
+                Text(value, format: .percent.precision(.fractionLength(0)))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func warmupFraction(endsAt: Date, now: Date) -> Double {
+        let duration = SibionicsCGMManager.warmupDuration
+        let remaining = endsAt.timeIntervalSince(now)
+        guard duration > 0 else { return 0 }
+        return min(max(1 - remaining / duration, 0), 1)
+    }
+
+    private func warmupDetail(endsAt: Date?, now: Date) -> String {
+        guard let endsAt else {
+            return String(
+                localized: "Readings start after the sensor's two-hour warm-up.",
+                comment: "Post-pair status: warm-up without a known end time"
+            )
+        }
+        let remaining = max(endsAt.timeIntervalSince(now), 0)
+        let minutes = Int((remaining / 60).rounded(.up))
+        if minutes <= 0 {
+            return String(
+                localized: "Warm-up is finishing. Readings will appear shortly.",
+                comment: "Post-pair status: warm-up end reached"
+            )
+        }
+        return String(
+            localized: "About \(minutes) minutes of warm-up remain. Readings start after that.",
+            comment: "Post-pair status: warm-up countdown, minutes is a whole number"
+        )
+    }
+
+    private var unofficialFooter: some View {
+        Text(String(
+            localized: "SibionicsKit is unofficial and is not affiliated with SiBionics. It makes no accuracy claim. Readings feed an automated insulin delivery system, so keep a working alternative available.",
+            comment: "Onboarding: unofficial and unaffiliated disclaimer"
+        ))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}

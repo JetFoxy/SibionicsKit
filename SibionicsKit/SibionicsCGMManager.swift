@@ -1478,6 +1478,33 @@ public final class SibionicsCGMManager: CGMManager {
         withLock { historyReplay != nil }
     }
 
+    /// The connection state the UI reads to explain what it is waiting for.
+    /// It is the session's own status, not the published highlight: a string
+    /// message cannot be switched on.
+    public var connectionStatus: SibionicsSessionStatus {
+        withLock { session.status }
+    }
+
+    /// Whether a stored cursor has no journal behind it, which is what a
+    /// migration from the previous driver leaves: the cursor survives but the
+    /// vendor pipeline state cannot be restored. Onboarding shows the
+    /// calibration-drop notice once and starts ``startUpgradeReplay()``.
+    public var needsUpgradeReplay: Bool {
+        withLock {
+            historyReplay == nil
+                && (state.lastIndex ?? 0) > 0
+                && journal.samples.isEmpty
+        }
+    }
+
+    /// Whether this sensor was migrated from the previous TrioSensorKit driver.
+    /// It stays true after the manager starts rebuilding the journal, so the
+    /// one-time notice is not lost when the replay begins before the screen
+    /// is opened.
+    public var isLegacyUpgrade: Bool {
+        withLock { state.migratedFromLegacy == true }
+    }
+
     /// Progress through the active replay, in `0...1`, or `nil` when no replay
     /// is running. The UI shows this instead of a reading (R58).
     public var historyReplayProgress: Double? {
