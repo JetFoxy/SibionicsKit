@@ -8,6 +8,10 @@ SiBionics, and it makes no accuracy claim. Readings feed an automated insulin de
 so treat it as experimental software: keep a working alternative available and never act on a
 number you have reason to doubt.
 
+**Release status: prerelease — no hardware validation yet.** The simulator suite passes, but
+no row of the [hardware validation matrix](docs/hardware-validation.md) has been run on a real
+sensor. Every variant reports `isHardwareVerified == false` and stays experimental.
+
 ## Supported sensors
 
 | Variant | Notes | Hardware validation |
@@ -20,7 +24,17 @@ number you have reason to doubt.
 
 A variant without a passed hardware row stays labelled experimental and requires explicit
 confirmation during setup. Wear beyond the official sensor lifetime is never advertised or
-supported.
+supported. The matrix and the procedure for filling it in are in
+[docs/hardware-validation.md](docs/hardware-validation.md).
+
+## No user calibration
+
+This kit has **no calibration engine and no calibration screen**. Fingerstick calibration is
+not supported, and no calibration entry is collected, stored or applied. Values come from the
+sensor's factory conversion pipeline: the kit feeds the sensor's raw signal through the
+recovered vendor pipeline and publishes the result without adjusting it. If a reading looks
+wrong, the correct response is to check with a fingerstick and, if needed, stop using the
+sensor — not to calibrate the kit.
 
 ## Upgrade notice
 
@@ -29,11 +43,45 @@ sensor is kept across the upgrade: the kit reads the previously persisted manage
 continues the wear instead of starting over. If that state cannot be read, setup starts fresh
 rather than guessing.
 
+The previous driver could apply fingerstick calibration points. Those points are not migrated,
+because the kit has no calibration engine to apply them with. The dropped points are announced
+once, with the first published reading, so the sensor is not changed without the user being
+told. Acknowledging the notice dismisses it for that sensor; the sensor's own history is
+replayed so readings continue without a gap.
+
 ## Requirements
 
 - iOS 17.6 or later.
 - LoopKit and LoopKitUI built alongside the kit (the kit resolves both frameworks through
   `$(BUILT_PRODUCTS_DIR)`; there is no SwiftPM dependency on LoopKit).
+- The scanning host app must declare `NSCameraUsageDescription` in its `Info.plist`. The kit
+  scans the sensor's label with `AVCaptureSession`; a host without the key is terminated by
+  iOS the moment the scanner opens, so the kit checks for it and shows an explanatory message
+  instead. Adding the key is a host-app requirement, not something the kit can supply.
+
+## Provenance
+
+The SiBionics support in this repository is a port, in this order, of:
+
+1. the Swift SiBionics implementation in the iGlucco project (the starting baseline);
+2. the same support as carried in the iOS sensor kit TrioSensorKit;
+3. the Kotlin reference implementation in JugglucoNG, which is the behavioural source of
+   truth for identity derivation, protocol handling, session and reset policy, and the
+   conversion pipeline.
+
+The sources come from two tiers, licensed on different grounds:
+
+- **Protocol layer** — QR/identity parsing, AA55 framing, the RC4 keystream, the V120
+  handshake, packet and history decoding. This is interoperability work on the author's own
+  code, and the recorded grant covers it.
+- **Vendor conversion pipeline** — the recovered translation under
+  `SibionicsCore/Sources/SibionicsCore/Pipeline/Vendor/`. It was produced from the official
+  binary, not from the author's source code, so no author's consent can license the vendor's
+  algorithm. It lives in its own directory with its own NOTICE, every generated file names its
+  source file, SHA-256 and translator version, and the protocol layer stands on its own if the
+  pipeline ever has to be removed or replaced. Shipping it is a deliberate, documented risk.
+
+The written grant, its date and the files it covers are recorded in [NOTICE](NOTICE).
 
 ## Development
 

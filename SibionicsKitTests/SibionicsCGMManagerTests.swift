@@ -247,6 +247,44 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertGreaterThan(fetch(manager).count, 0)
     }
 
+    func testSibionics2WarmupIs120Minutes() throws {
+        // The warm-up lived on the host's SensorType before the driver moved
+        // out; this is the equivalent assertion for the kit's own manager.
+        XCTAssertEqual(SibionicsCGMManager.warmupDuration, 120 * 60)
+
+        let clock = Clock()
+        let start = clock.date
+        let (manager, transport) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: start,
+            startVerified: true
+        )
+        XCTAssertEqual(manager.currentState.variant, .sibionics2)
+        driveToStreaming(transport)
+
+        let base = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 5))
+        ))
+
+        // SiBionics 2 suppresses readings for the same 120 minutes as every
+        // other variant: nothing before the boundary, nothing one minute
+        // before it, and no warm-up at the boundary itself. The anchor is the
+        // sensor's own start, one minute before the first page.
+        let sensorStart = try XCTUnwrap(manager.currentState.sessionStart)
+        XCTAssertEqual(sensorStart, start.addingTimeInterval(-60))
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
+
+        clock.date = sensorStart.addingTimeInterval(119 * 60)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup, "\(manager.session.status)")
+
+        clock.date = sensorStart.addingTimeInterval(120 * 60)
+        XCTAssertFalse(manager.cgmManagerStatus.inSensorWarmup)
+    }
+
     func testUnverifiedPersistedStartStillSuppressesWarmup() {
         let clock = Clock()
         // The legacy manager guessed a start at pairing. It is three hours old

@@ -5,7 +5,7 @@ import SibionicsCore
 /// Persisted state and the legacy `rawState` written by the previous
 /// `TrioSensorKit` manager. All serials, MACs and codes here are placeholders.
 final class SibionicsStateTests: XCTestCase {
-    private let serial = "LT46250671C"
+    private let serial = "LT4TEST0001"
     private let sessionStart = Date(timeIntervalSince1970: 1_700_000_000)
     private let reminder = Date(timeIntervalSince1970: 1_700_100_000)
     private let postponed = Date(timeIntervalSince1970: 1_700_200_000)

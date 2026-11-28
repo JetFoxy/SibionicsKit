@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] — unreleased
+
+**Not hardware-validated.** This release has not been run against a real sensor. It is a
+prerelease for review and simulator use only.
+
+### Added
+
+- Direct Bluetooth Low Energy reading of SiBionics CGM sensors through LoopKit, with no
+  account, no vendor app and no vendor backend.
+- Five variants: GS1 EU, Hematonix, GS1 CN, SiBionics 2 and GS3, each with its own
+  application identifier and registration key.
+- QR and label setup, including the 14-character probe code for SiBionics 2, with variant
+  detection and explicit confirmation while a variant is experimental.
+- The recovered vendor conversion pipeline, in its own directory with its own NOTICE, behind a
+  stock wrapper that follows the Kotlin five-sample correction cadence and persists a snapshot
+  so a restart continues from the same state.
+- An append-only sample journal. A restart, a journal gap or an upgrade rebuilds the
+  pipeline by replaying the journal; nothing from the replay is published as a live value.
+- Airplane-mode and dropped-link recovery: the missing minutes are replayed and already
+  delivered samples are not published twice.
+- The upgrade path from the previous SiBionics driver: the existing sensor and its persisted
+  cursor are kept, the history is replayed, and the dropped calibration points are announced
+  once with the first reading.
+- Settings and onboarding screens, diagnostics export, and the Loop plugin bundle.
+
+### Notes
+
+- No calibration engine and no calibration UI. Fingerstick calibration is not supported;
+  values come from the sensor's factory pipeline.
+- Warm-up is 120 minutes and applies to every variant.
+- Official lifetimes are 14 days for GS1 EU, Hematonix, GS1 CN and GS3, and 22 days for
+  SiBionics 2. Wear beyond the official lifetime is never advertised or supported.
+- The Loop plugin has been load-tested in the simulator only. A real host load on a device
+  is still required.
+
+### Not validated
+
+- No hardware row has been run for any variant. See
+  [docs/hardware-validation.md](docs/hardware-validation.md).
+- The on-device upgrade path has not been exercised; it is covered by unit tests only.
+- No accuracy claim is made. Use at your own risk, with a working alternative available.

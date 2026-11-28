@@ -174,7 +174,7 @@ public enum SibionicsQR {
 
         if serial == nil {
             // A lone segment is only a serial when it is not a field-prefixed batch or a GS1
-            // header, otherwise `10LT46250671C` would be paired as if it were the serial.
+            // header, otherwise `10LT4TEST0001` would be paired as if it were the serial.
             serial = segments.last.flatMap { isPlainSerial($0) ? $0 : nil }
         }
 
