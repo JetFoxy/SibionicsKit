@@ -1,0 +1,212 @@
+import Foundation
+import SibionicsCore
+
+/// Everything the CoreBluetooth wrapper observed, translated from a delegate
+/// callback into one value the session can reason about.
+///
+/// `Error` payloads are opaque: the session only distinguishes "a link dropped"
+/// from "the link is up", and carries the error no further than the status it
+/// publishes.
+public enum SibionicsTransportEvent: Equatable, @unchecked Sendable {
+    case connected
+    case disconnected(Error?)
+    case servicesResolved
+    case addressResolved([UInt8])
+    case notification(UInt8, Data)
+    case writeCompleted(UInt8)
+    case centralStateChanged(Bool)
+
+    public static func == (lhs: SibionicsTransportEvent, rhs: SibionicsTransportEvent) -> Bool {
+        switch (lhs, rhs) {
+        case (.connected, .connected), (.servicesResolved, .servicesResolved):
+            return true
+        case let (.disconnected(lhsError), .disconnected(rhsError)):
+            return lhsError?.localizedDescription == rhsError?.localizedDescription
+        case let (.addressResolved(lhsBytes), .addressResolved(rhsBytes)):
+            return lhsBytes == rhsBytes
+        case let (.notification(lhsTag, lhsData), .notification(rhsTag, rhsData)):
+            return lhsTag == rhsTag && lhsData == rhsData
+        case let (.writeCompleted(lhsTag), .writeCompleted(rhsTag)):
+            return lhsTag == rhsTag
+        case let (.centralStateChanged(lhsOn), .centralStateChanged(rhsOn)):
+            return lhsOn == rhsOn
+        default:
+            return false
+        }
+    }
+}
+
+/// What the session asks the transport to do, in order.
+///
+/// The session never holds a `CBPeripheral`; every instruction is a value the
+/// caller executes serially.
+public enum SibionicsSessionAction: Equatable, Sendable {
+    case write(UInt8, Data)
+    case enableNotify(UInt8)
+    case resolveAddress
+    case disconnect
+    case requestHistory(from: Int)
+    case publishStatus(SibionicsSessionStatus)
+}
+
+/// User-facing connection state. `.wrongVariant` and `.addressUnavailable` are
+/// terminal until the caller resets the session.
+public enum SibionicsSessionStatus: Equatable, Sendable {
+    case idle
+    case scanning
+    case connecting
+    case authenticating
+    case syncing
+    case streaming
+    case restoringHistory
+    case wrongVariant
+    case addressUnavailable
+    case failed(String)
+}
+
+/// Transport channel tags.
+///
+/// The vendor UUIDs are 16-bit (`FF30`/`FF31`/`FF32`); the session speaks in
+/// one-byte tags so this file stays free of CoreBluetooth. The values are the
+/// low byte of the characteristic UUID: `FF31` is `0x31`, `FF32` is `0x32`.
+/// `SibionicsCentralTransport` maps them back to `CBCharacteristic`s.
+public enum SibionicsTransportCharacteristic {
+    public static let notifyFF31: UInt8 = 0x31
+    public static let writeFF32: UInt8 = 0x32
+}
+
+/// A timeout the caller can observe instead of a timer the session starts.
+///
+/// The caller reads `SibionicsConnectionSession.deadline`, waits until `date`
+/// on its own clock, and calls `tick()` to let the session act.
+public struct SibionicsSessionDeadline: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// GATT setup (services or address) did not finish.
+        case setup
+        /// The Chinese probe got no answer; fall back to V120.
+        case chineseProbe
+        /// The V120 auth write got no accept; rotate to the next key group.
+        case authentication
+        /// Auth was accepted but no data frame arrived.
+        case noStream
+        /// A Chinese data request got no page, or the 60 s poll is due.
+        case dataRequest
+        /// The backoff before the caller may connect again.
+        case reconnect
+    }
+
+    public let kind: Kind
+    public let date: Date
+
+    public init(kind: Kind, date: Date) {
+        self.kind = kind
+        self.date = date
+    }
+}
+
+/// Time windows, all measured from the event that arms them.
+///
+/// Ported from the timeout constants in `SibionicsBleManager.kt`. They are
+/// values here, not scheduled work: the session publishes a deadline and the
+/// caller owns the clock.
+public enum SibionicsSessionTiming {
+    /// `CHINESE_PROBE_TIMEOUT_MS`.
+    public static let chineseProbeWindow: TimeInterval = 5
+    /// `scheduleAuthTimeout` uses `CHINESE_PROBE_TIMEOUT_MS`.
+    public static let authenticationWindow: TimeInterval = 5
+    /// The documented wrong-variant evidence: an accepted auth followed by no
+    /// data for this long.
+    public static let noStreamWindow: TimeInterval = 30
+    /// `SETUP_STAGE_TIMEOUT_MS`: services plus address resolution.
+    public static let gattSetupWindow: TimeInterval = 15
+    /// `CHINESE_DATA_TIMEOUT_MS`.
+    public static let chineseDataWindow: TimeInterval = 30
+    /// `CHINESE_POLL_INTERVAL_MS`.
+    public static let chinesePollInterval: TimeInterval = 60
+    /// First reconnect delay; doubles from here.
+    public static let initialReconnectDelay: TimeInterval = 2
+    /// Reconnect delay ceiling. Stays under the one-minute reading cadence.
+    public static let maximumReconnectDelay: TimeInterval = 60
+}
+
+/// One decoded notification, as far as the transport handshake is concerned.
+///
+/// This deliberately carries no glucose: a data frame is only "data arrived".
+/// Readings are decoded by `SibionicsDecoder` in the caller and fed back through
+/// `handleReadings`.
+enum SibionicsIncomingFrame: Equatable {
+    case authRequired
+    case handshake(UInt8)
+    case echo
+    case data
+    case unrecognized
+}
+
+/// Classifies a raw notification without parsing any glucose entry.
+///
+/// The V120 marker is a fixed plaintext frame. `AA 55` frames are the Chinese
+/// family: `0x07` is a data-request echo and `0x09` is a data page. Anything
+/// else is decrypted with the shared master-key RC4 stream and, when its
+/// checksum holds, is either a five-byte handshake (`0x01` accept, `0x03` data
+/// requested, `0x07` time sync needed, `0x08` streaming ready) or an
+/// opcode-`0x08` data frame.
+enum SibionicsIncomingFrames {
+    static let v120AuthMarker: [UInt8] = [0x23, 0xF7, 0x6F, 0xD9, 0xF4]
+
+    private static let handshakeOpcodes: Set<UInt8> = [0x01, 0x03, 0x07, 0x08]
+
+    static func classify(_ bytes: [UInt8]) -> SibionicsIncomingFrame {
+        if bytes == v120AuthMarker { return .authRequired }
+
+        if bytes.count >= 3, bytes[0] == 0xAA, bytes[1] == 0x55 {
+            switch bytes[2] {
+            case 0x07:
+                return .echo
+            case 0x09:
+                return SibionicsFraming.parse(bytes) == nil ? .unrecognized : .data
+            default:
+                return .unrecognized
+            }
+        }
+
+        guard bytes.count >= 2 else { return .unrecognized }
+
+        let plaintext = SibionicsKeys.decrypt(bytes)
+        guard SibionicsKeys.verifyChecksum(plaintext) else { return .unrecognized }
+
+        let opcode = plaintext[1]
+        if plaintext.count == 5, plaintext[0] == 4, handshakeOpcodes.contains(opcode) {
+            return .handshake(opcode)
+        }
+        return opcode == 0x08 ? .data : .unrecognized
+    }
+}
+
+/// Reconnect pacing: the first retry is quick, then the delay doubles to the
+/// ceiling. A session that reaches streaming resets the sequence.
+struct SibionicsReconnectBackoff: Equatable {
+    let initialDelay: TimeInterval
+    let maximumDelay: TimeInterval
+    let multiplier: Double
+    private(set) var attempt: Int = 0
+
+    init(
+        initialDelay: TimeInterval = SibionicsSessionTiming.initialReconnectDelay,
+        maximumDelay: TimeInterval = SibionicsSessionTiming.maximumReconnectDelay,
+        multiplier: Double = 2
+    ) {
+        self.initialDelay = initialDelay
+        self.maximumDelay = maximumDelay
+        self.multiplier = multiplier
+    }
+
+    mutating func nextDelay() -> TimeInterval {
+        let delay = min(initialDelay * pow(multiplier, Double(attempt)), maximumDelay)
+        attempt += 1
+        return delay
+    }
+
+    mutating func reset() {
+        attempt = 0
+    }
+}

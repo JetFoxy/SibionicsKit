@@ -79,3 +79,4 @@ targets:
     dependencies:
       - target: SibionicsKit
       - target: SibionicsKitUI
+      - package: SibionicsCore
