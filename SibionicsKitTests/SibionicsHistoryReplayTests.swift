@@ -134,6 +134,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         lastIndex: Int? = nil,
         lastGlucose: Float? = nil,
         lastReadingAt: Date? = nil,
+        autoResetDays: Int? = nil,
         uptime: (() -> TimeInterval)? = nil
     ) -> (SibionicsCGMManager, FakeTransport) {
         let state = SibionicsState(
@@ -144,7 +145,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             sessionStartVerified: startVerified,
             lastIndex: lastIndex,
             lastGlucoseMgdl: lastGlucose,
-            lastReadingAt: lastReadingAt
+            lastReadingAt: lastReadingAt,
+            autoResetDays: autoResetDays
         )
         return makeManager(state: state, clock: clock, uptime: uptime)
     }
@@ -882,6 +884,53 @@ final class SibionicsHistoryReplayTests: XCTestCase {
     }
 
     @MainActor
+    func testUpgradeStartsWithReplayAndHoldsPublication() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            lastIndex: 180
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        XCTAssertTrue(manager.needsUpgradeReplay)
+        XCTAssertFalse(manager.isReplayingHistory, "nothing starts before the link is up")
+
+        // The first connect starts the replay from the sensor's first minute; no
+        // action from the user is needed and no cold-pipeline value can escape.
+        driveToStreaming(transport)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertFalse(manager.needsUpgradeReplay)
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertTrue(transport.historyRequests.contains(
+            Data(SibionicsHandshake.dataRequest(lastIndex: 0))
+        ))
+
+        // A live page that the cold core would otherwise publish is held: the
+        // replay has not seen the beginning of the wear yet.
+        emitPages(transport, from: 181, through: 185, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertEqual(fetch(manager).count, 0)
+
+        // Backfilling from index 1 feeds the whole series but publishes nothing.
+        emitPages(transport, from: 1, through: 180, pageSize: 20, sessionStart: start)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertTrue(manager.isHistoryReplayContiguous)
+
+        // The next contiguous live page ends the replay, and only then does
+        // publication resume.
+        emitPages(transport, from: 186, through: 190, sessionStart: start)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
+    @MainActor
     func testUpgradeNoticeIsSurfacedWithFirstReading() {
         let clock = Clock()
         let start = clock.date.addingTimeInterval(-3 * 60 * 60)
@@ -1007,14 +1056,13 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             protocolMode: .v120,
             sensitivity: 1.44,
             sessionStart: start,
-            sessionStartVerified: true,
-            lastIndex: 500
+            sessionStartVerified: true
         )
         state.migratedFromLegacy = true
 
         let (manager, transport) = makeManager(state: state, clock: clock)
         driveToStreaming(transport)
-        emitPages(transport, from: 500, through: 500, sessionStart: start)
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
         XCTAssertFalse(fetch(manager).isEmpty)
         XCTAssertEqual(
             manager.cgmStatusHighlight?.localizedMessage,
@@ -1088,10 +1136,11 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         let (manager, transport) = makeManager(
             clock: clock,
             start: start,
-            startVerified: true,
-            lastIndex: 500
+            startVerified: true
         )
         driveToStreaming(transport)
+        // A running session whose cursor is past its first minute.
+        emitPages(transport, from: 1, through: 6, sessionStart: start)
 
         // A restart whose page has no event time: the start is the phone clock
         // at detection, and it is not a sensor start.
@@ -1138,7 +1187,22 @@ final class SibionicsHistoryReplayTests: XCTestCase {
 
     // MARK: - Reset execution
 
-    func testResetPacketIsSentOnceAndPostsConfirmEvent() {
+    func testNewSibionics2StateHasResetDisabled() {
+        let state = SibionicsState(
+            identity: identity(variant: .sibionics2),
+            sensitivity: 1.44
+        )
+
+        XCTAssertEqual(state.autoResetDays, SibionicsResetPolicy.defaultDays)
+        XCTAssertEqual(state.autoResetDays, SibionicsResetPolicy.disabledDays)
+        XCTAssertFalse(SibionicsResetPolicy.isEnabled(state.autoResetDays))
+
+        let (manager, _) = makeManager(state: state, clock: Clock())
+        XCTAssertEqual(manager.currentState.variant, .sibionics2)
+        XCTAssertFalse(manager.isAutomaticResetEnabled)
+    }
+
+    func testResetIsNotAutomaticWhenDisabled() {
         let clock = Clock()
         let now = clock.date
         let start = now.addingTimeInterval(-22 * 24 * 60 * 60)
@@ -1147,6 +1211,194 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             variant: .sibionics2,
             start: start,
             startVerified: true
+        )
+        XCTAssertEqual(manager.currentState.autoResetDays, SibionicsResetPolicy.disabledDays)
+
+        driveToStreaming(transport)
+        // Fresh, comfortable readings: the comfort gate is open, so only the
+        // disabled setting can keep the packet from being written.
+        emitPages(
+            transport,
+            from: 1,
+            through: 6,
+            sessionStart: now.addingTimeInterval(-6 * 60)
+        )
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+        XCTAssertFalse(manager.resetDecision(now: now).resetNow)
+        XCTAssertFalse(manager.isResetReminderDue)
+        XCTAssertNil(manager.cgmStatusHighlight)
+
+        manager.tick()
+
+        XCTAssertEqual(transport.resetWrites.count, 0)
+        XCTAssertNil(manager.currentState.lastResetAt)
+        XCTAssertNil(manager.currentState.lastReminderAt)
+    }
+
+    @MainActor
+    func testReminderIsSurfacedAndPostponable() {
+        let clock = Clock()
+        let now = clock.date
+        // Two hours before the due date: inside the reminder lead. No glucose has
+        // been published, so the comfort gate cannot open and the reset cannot
+        // fire; only the reminder may appear.
+        let start = now.addingTimeInterval(-22 * 24 * 60 * 60 + 2 * 60 * 60)
+        let state = SibionicsState(
+            identity: identity(variant: .sibionics2),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
+        )
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        let delegate = RecordingDelegate(
+            expectation: expectation(description: "maintenance reminder event")
+        )
+        manager.cgmManagerDelegate = delegate
+        driveToStreaming(transport)
+
+        let decision = manager.resetDecision(now: now)
+        XCTAssertTrue(decision.showReminder)
+        XCTAssertFalse(decision.resetNow)
+        XCTAssertFalse(decision.forced)
+        XCTAssertTrue(manager.isResetReminderDue)
+
+        manager.tick()
+        waitForExpectations(timeout: 2)
+
+        XCTAssertEqual(manager.currentState.lastReminderAt, now)
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            SibionicsLocalized.string(
+                "status.maintenanceResetDue",
+                fallback: "Maintenance reset due"
+            )
+        )
+        XCTAssertEqual(manager.cgmStatusHighlight?.state, .warning)
+        XCTAssertEqual(delegate.events.map(\.error?.code), ["maintenanceResetDue"])
+
+        // The reminder the policy shows is the one that can be postponed, and the
+        // postponement is persisted rather than living in the view.
+        XCTAssertTrue(manager.postponeResetReminder())
+        let postponedUntil = now.addingTimeInterval(SibionicsResetPolicy.postpone)
+        XCTAssertEqual(manager.currentState.postponedUntil, postponedUntil)
+        XCTAssertFalse(manager.isResetReminderDue)
+        XCTAssertNil(manager.cgmStatusHighlight)
+
+        clock.date = postponedUntil.addingTimeInterval(-1)
+        XCTAssertFalse(manager.isResetReminderDue)
+
+        clock.date = postponedUntil
+        XCTAssertTrue(manager.isResetReminderDue)
+
+        // A relaunch keeps the postponement: the two hours are state, not a
+        // transient banner.
+        let (relaunched, _) = makeManager(state: manager.currentState, clock: clock)
+        XCTAssertEqual(relaunched.currentState.postponedUntil, postponedUntil)
+        XCTAssertTrue(relaunched.isResetReminderDue)
+    }
+
+    /// The automatic write follows the notice: the window opens with the
+    /// reminder, and the packet waits `postpone` so the user can react.
+    func testAutomaticResetWaitsForTheNotice() {
+        let clock = Clock()
+        let now = clock.date
+        // Exactly at the reminder window: due date is four hours out.
+        let start = now.addingTimeInterval(-22 * 24 * 60 * 60 + 4 * 60 * 60)
+        let state = SibionicsState(
+            identity: identity(variant: .sibionics2),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
+        )
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        driveToStreaming(transport)
+        emitPages(
+            transport,
+            from: 1,
+            through: 6,
+            sessionStart: now.addingTimeInterval(-6 * 60)
+        )
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+        XCTAssertTrue(manager.resetDecision(now: now).resetNow)
+
+        manager.tick()
+        XCTAssertEqual(transport.resetWrites.count, 0, "the notice comes first")
+        XCTAssertEqual(manager.currentState.lastReminderAt, now)
+        XCTAssertTrue(manager.isResetReminderDue)
+
+        // Two hours later, still comfortable and not postponed, the reset goes
+        // out. Fresh readings keep the comfort gate open.
+        clock.date = now.addingTimeInterval(SibionicsResetPolicy.postpone)
+        emitPages(
+            transport,
+            from: 7,
+            through: 11,
+            sessionStart: clock.date.addingTimeInterval(-11 * 60)
+        )
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+        manager.tick()
+
+        XCTAssertEqual(transport.resetWrites.count, 1)
+        XCTAssertEqual(manager.currentState.lastResetAt, clock.date)
+    }
+
+    func testForcedDecisionDoesNotResetAutomatically() {
+        let clock = Clock()
+        let now = clock.date
+        // Past the hard deadline: the expected lifetime minus the guard.
+        let start = now.addingTimeInterval(-23 * 24 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: start,
+            startVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
+        )
+        driveToStreaming(transport)
+
+        let decision = manager.resetDecision(now: now)
+        XCTAssertTrue(decision.forced)
+        XCTAssertTrue(decision.resetNow, "the policy still reports the overdue reset")
+
+        // Even a comfortable reading must not turn the forced decision into an
+        // unattended write.
+        emitPages(
+            transport,
+            from: 1,
+            through: 6,
+            sessionStart: now.addingTimeInterval(-6 * 60)
+        )
+        _ = fetch(manager)
+        manager.tick()
+
+        XCTAssertEqual(transport.resetWrites.count, 0)
+        XCTAssertNil(manager.currentState.lastResetAt)
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            SibionicsLocalized.string(
+                "status.maintenanceResetOverdue",
+                fallback: "Maintenance reset overdue"
+            )
+        )
+        XCTAssertEqual(manager.cgmStatusHighlight?.state, .critical)
+        XCTAssertFalse(manager.isResetReminderDue)
+    }
+
+
+    func testResetPacketIsSentOnceAndPostsConfirmEvent() {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-22 * 24 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: start,
+            startVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
         )
         driveToStreaming(transport)
 
@@ -1188,7 +1440,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             variant: .sibionics2,
             start: start,
-            startVerified: true
+            startVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
         )
         driveToStreaming(transport)
         emitPages(
@@ -1215,7 +1468,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             start: start,
             startVerified: true,
             lastGlucose: 300,
-            lastReadingAt: now
+            lastReadingAt: now,
+            autoResetDays: SibionicsResetPolicy.enabledDays
         )
         driveToStreaming(transport)
 
@@ -1235,7 +1489,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             variant: .sibionics2,
             start: start,
-            startVerified: true
+            startVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
         )
         driveToStreaming(transport)
         emitPages(

@@ -87,12 +87,15 @@ final class SibionicsCGMManagerTests: XCTestCase {
 
     private func makeManager(
         state: SibionicsState,
-        clock: Clock
+        clock: Clock,
+        journalDirectory provided: URL? = nil
     ) -> (SibionicsCGMManager, FakeTransport) {
         let transport = FakeTransport()
-        let directory = FileManager.default.temporaryDirectory
+        let directory = provided ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("sibionics-manager-\(UUID().uuidString)", isDirectory: true)
-        journalDirectories.append(directory)
+        if provided == nil {
+            journalDirectories.append(directory)
+        }
 
         let manager = SibionicsCGMManager(
             state: state,
@@ -354,10 +357,13 @@ final class SibionicsCGMManagerTests: XCTestCase {
         let (manager, transport) = makeManager(
             clock: clock,
             start: start,
-            startVerified: true,
-            lastIndex: 500
+            startVerified: true
         )
         driveToStreaming(transport)
+        // A running session: the cursor is past its first minute, so a live index
+        // of 1 is the restart probe.
+        emitPages(transport, from: 1, through: 6, sessionStart: start)
+        _ = fetch(manager)
 
         // A confirmed restart whose page carries no event time. The policy
         // substitutes the phone clock; that start is unverified but is still
@@ -396,10 +402,16 @@ final class SibionicsCGMManagerTests: XCTestCase {
         let (manager, transport) = makeManager(
             clock: clock,
             start: clock.date.addingTimeInterval(-3 * 60 * 60),
-            startVerified: true,
-            lastIndex: 500
+            startVerified: true
         )
         driveToStreaming(transport)
+        emitPages(
+            transport,
+            from: 1,
+            through: 6,
+            sessionStart: clock.date.addingTimeInterval(-3 * 60 * 60)
+        )
+        _ = fetch(manager)
 
         // A confirmed restart whose event time is zero. The session policy
         // substitutes the caller's clock for the start; it is not a sensor
@@ -443,6 +455,80 @@ final class SibionicsCGMManagerTests: XCTestCase {
 
     // MARK: - Fetch
 
+    /// Discovery must not compare the advertised name with the persisted serial.
+    ///
+    /// `SibionicsIdentityTests` pins an eleven-character display window for a
+    /// sixteen-character advertised name, so a name filter rejects the real sensor
+    /// and nothing ever connects. The FF30 service is the identity a sensor
+    /// advertises; a name is advisory only.
+    func testDiscoveryDoesNotRequireNameMatch() {
+        let state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44
+        )
+        let configuration = SibionicsCGMManager.transportConfiguration(for: state)
+
+        XCTAssertNil(
+            configuration.sensorName,
+            "the derived display window must not become an advertised-name filter"
+        )
+        XCTAssertTrue(
+            configuration.restoreIdentifier.hasPrefix(
+                SibionicsCentralTransport.restoreIdentifierPrefix
+            )
+        )
+
+        // A mismatch, when a name is ever configured again, is diagnostic: it is
+        // reported so a support log can show it, and the advertiser is accepted.
+        XCTAssertTrue(SibionicsCentralTransport.isNameMismatch(
+            advertisedName: "4567890ABCDEFGH",
+            sensorName: "4567890ABCD"
+        ))
+        XCTAssertFalse(SibionicsCentralTransport.isNameMismatch(
+            advertisedName: "4567890abc",
+            sensorName: "4567890ABC"
+        ))
+        XCTAssertFalse(SibionicsCentralTransport.isNameMismatch(
+            advertisedName: nil,
+            sensorName: "4567890ABC"
+        ))
+    }
+
+    /// A sensor whose own clock lags the phone must not have every reading
+    /// labelled as backfill for the whole wear.
+    ///
+    /// The old rule compared each sample with `now()` inside a fixed ninety-second
+    /// window. Labelling is now relative to the newest minute of the same page,
+    /// which is the offset the session observes from the sensor's own samples.
+    func testSensorClockLagDoesNotMarkEveryReadingAsBackfill() {
+        let clock = Clock()
+        // The sensor's clock runs ten minutes behind the phone and its start is
+        // derived from its own samples, so index and event time agree with each
+        // other but not with `now()`.
+        let sensorStart = clock.date.addingTimeInterval(-3 * 60 * 60 - 10 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: sensorStart,
+            startVerified: true
+        )
+        driveToStreaming(transport)
+
+        emitPages(transport, from: 1, through: 5, sessionStart: sensorStart)
+        let samples = fetch(manager)
+
+        XCTAssertFalse(samples.isEmpty)
+        XCTAssertFalse(
+            samples.allSatisfy(\.isBackfill),
+            "a lagging sensor clock must not mark the whole page as backfill"
+        )
+        XCTAssertEqual(samples.last?.isBackfill, false, "the newest minute is the live value")
+        if let first = samples.first, samples.count > 2 {
+            XCTAssertTrue(first.isBackfill, "the oldest minute of the page is a backlog record")
+        }
+    }
+
+
     func testFetchReturnsStoredReadingRatio() {
         let clock = Clock()
         let now = clock.date
@@ -475,7 +561,20 @@ final class SibionicsCGMManagerTests: XCTestCase {
         let clock = Clock()
         let now = clock.date
         let start = now.addingTimeInterval(-3 * 60 * 60)
-        let (source, sourceTransport) = makeManager(clock: clock, start: start, startVerified: true)
+        let journalDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sibionics-manager-\(UUID().uuidString)", isDirectory: true)
+        journalDirectories.append(journalDirectory)
+        let (source, sourceTransport) = makeManager(
+            state: SibionicsState(
+                identity: identity(),
+                protocolMode: .v120,
+                sensitivity: 1.44,
+                sessionStart: start,
+                sessionStartVerified: true
+            ),
+            clock: clock,
+            journalDirectory: journalDirectory
+        )
         driveToStreaming(sourceTransport)
 
         let base = UInt32(now.timeIntervalSince1970) - 9 * 60
@@ -486,6 +585,9 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertFalse(fetch(source).isEmpty)
         let snapshot = try XCTUnwrap(source.currentState.pipeline)
 
+        // The restored manager keeps the same journal: a documented snapshot
+        // without the samples it was produced from is the upgrade path, not a
+        // continuation.
         let matching = SibionicsState(
             identity: identity(),
             protocolMode: .v120,
@@ -495,8 +597,28 @@ final class SibionicsCGMManagerTests: XCTestCase {
             lastIndex: 11,
             pipeline: SibionicsPipelineSnapshot(sensitivity: 1.44, data: snapshot)
         )
-        let (restored, restoredTransport) = makeManager(state: matching, clock: clock)
+        let (restored, restoredTransport) = makeManager(
+            state: matching,
+            clock: clock,
+            journalDirectory: journalDirectory
+        )
         driveToStreaming(restoredTransport)
+        XCTAssertFalse(restored.isReplayingHistory)
+
+        // The same bytes at another sensitivity describe another pipeline; it
+        // must not be restored, and the cold continuation differs. It is built
+        // against the same journal now, while the journal still ends at index 10
+        // and the state's cursor is 11, so this is a continuation rather than the
+        // upgrade path.
+        var wrongSensitivity = matching
+        wrongSensitivity.sensitivity = 1.50
+        let (cold, coldTransport) = makeManager(
+            state: wrongSensitivity,
+            clock: clock,
+            journalDirectory: journalDirectory
+        )
+        driveToStreaming(coldTransport)
+        XCTAssertFalse(cold.isReplayingHistory)
 
         let nextBase = base + 10 * 60
         sourceTransport.emit(.notification(
@@ -525,12 +647,6 @@ final class SibionicsCGMManagerTests: XCTestCase {
         }
         XCTAssertEqual(restoredValues, sourceValues)
 
-        // The same bytes at another sensitivity describe another pipeline; it
-        // must not be restored, and the cold continuation differs.
-        var wrongSensitivity = matching
-        wrongSensitivity.sensitivity = 1.50
-        let (cold, coldTransport) = makeManager(state: wrongSensitivity, clock: clock)
-        driveToStreaming(coldTransport)
         coldTransport.emit(.notification(
             notifyTag,
             v120DataFrame(
@@ -644,13 +760,14 @@ final class SibionicsCGMManagerTests: XCTestCase {
 
     func testSyncIdentifierChangesAcrossSessionRestart() {
         let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
         let (manager, transport) = makeManager(
             clock: clock,
-            start: clock.date.addingTimeInterval(-3 * 60 * 60),
-            startVerified: true,
-            lastIndex: 500
+            start: start,
+            startVerified: true
         )
         driveToStreaming(transport)
+        emitPages(transport, from: 1, through: 10, sessionStart: start)
 
         let before = manager.syncIdentifier(index: 5)
         XCTAssertTrue(before.hasPrefix("sibionics-"))

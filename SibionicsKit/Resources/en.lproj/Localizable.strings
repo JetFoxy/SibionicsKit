@@ -18,6 +18,12 @@
 /* CGM status: the sensor is still warming up */
 "status.warmUp" = "Sensor warm-up";
 
+/* CGM status: the SIBIONICS2 maintenance reset window is open */
+"status.maintenanceResetDue" = "Maintenance reset due";
+
+/* CGM status: the wear is past the point where a reset may be attempted */
+"status.maintenanceResetOverdue" = "Maintenance reset overdue";
+
 /* CGM status: the history transfer exceeded its window */
 "status.failure.historyTimeout" = "History restore timed out";
 
@@ -26,12 +32,6 @@
 
 /* CGM status: the sensor rejected the authentication */
 "status.failure.authenticationFailed" = "Authentication failed";
-
-/* CGM status: the link dropped */
-"status.failure.linkLost" = "Sensor link lost";
-
-/* CGM status: a failure with no more specific kind */
-"status.failure.unknown" = "Sensor link failed";
 
 /* Inoperable description: the sensor answered with another model's protocol */
 "status.inoperable.wrongVariant" = "The sensor is not answering with the configured model.";

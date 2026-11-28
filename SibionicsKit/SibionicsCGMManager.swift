@@ -60,11 +60,18 @@ public struct SibionicsLifecycleProgress: DeviceLifecycleProgress, Equatable {
 /// `isReplayingHistory` and `historyReplayProgress` are the public seams the UI
 /// uses to show progress instead of a reading.
 ///
-/// **Reset.** The SIBIONICS2 maintenance reset is written once per
-/// ``SibionicsResetPolicy`` decision, only when the comfort gate allows it,
-/// followed by a post-reset notification guard and a six-hour automatic backoff.
-/// The sent date and result are persisted for the settings screen; the log
-/// carries the hashed identifier, never the serial.
+/// **Reset.** The SIBIONICS2 maintenance reset is off for a sensor this build
+/// has never driven: a fresh state starts with
+/// ``SibionicsResetPolicy/defaultDays`` and only an explicit settings toggle
+/// persists a day count. When it is enabled, ``SibionicsResetPolicy`` decides
+/// when the reset is due; a due reminder is persisted, published as a CGM event
+/// and shown in `cgmStatusHighlight`, and it can be postponed for
+/// ``SibionicsResetPolicy/postpone``. An automatic write happens only when the
+/// comfort gate allows it, followed by a post-reset notification guard and a
+/// six-hour automatic backoff. A decision the policy marks `forced` is never
+/// written automatically: it becomes a visible, persistent warning for the user
+/// to act on. The sent date, result and reminder dates are persisted for the
+/// settings screen; the log carries the hashed identifier, never the serial.
 ///
 /// **Two start anchors.** Warm-up may use an approximate start — a persisted
 /// unverified start, a reading-derived start, or the clock-filled start of a
@@ -151,6 +158,11 @@ public final class SibionicsCGMManager: CGMManager {
     /// surfaced with it, so Home shows the notice without opening settings.
     /// A restart clears it: the new session's warm-up must win again.
     private var hasPublishedReading = false
+    /// The launch found a saved cursor but no journal behind it, which is what a
+    /// migration from the previous driver leaves. The first successful
+    /// connection rebuilds the wear from the sensor's first minute; until that
+    /// replay is contiguous nothing may be published from the cold pipeline.
+    private var pendingUpgradeReplay = false
 
     /// A reset was sent for the current policy decision. Prevents the same
     /// still-true decision from writing the packet again on every tick.
@@ -260,11 +272,10 @@ public final class SibionicsCGMManager: CGMManager {
             .map { String(format: "%02x", $0) }
             .joined()
 
+        let configuration = Self.transportConfiguration(for: restoredState)
         let transport = transport ?? SibionicsCentralTransport(
-            restoreIdentifier: SibionicsCentralTransport.restoreIdentifier(
-                forSensor: restoredState.identity.serial
-            ),
-            sensorName: restoredState.identity.serial
+            restoreIdentifier: configuration.restoreIdentifier,
+            sensorName: configuration.sensorName
         )
         self.transport = transport
 
@@ -281,6 +292,11 @@ public final class SibionicsCGMManager: CGMManager {
         } else if let next = restoredState.lastIndex, next > 0 {
             self.pipelineFrontier = next - 1
         }
+        // A cursor with no journal is the upgrade path (or a container that lost
+        // the journal). The saved pipeline state cannot cover those minutes, so
+        // the first connection downloads the wear from its first minute.
+        self.pendingUpgradeReplay = journalSamples.isEmpty
+            && (restoredState.lastIndex ?? 0) > 0
 
         // A reset sent shortly before this launch is still inside its backoff;
         // relaunching the app must not write it again.
@@ -321,6 +337,25 @@ public final class SibionicsCGMManager: CGMManager {
 
         transport.connect(after: 0)
         scheduleMaintenanceCheck()
+    }
+
+    /// How the manager builds its CoreBluetooth transport.
+    ///
+    /// The advertised-name filter is deliberately `nil`. The persisted
+    /// `identity.serial` is an eleven-character display window derived from the
+    /// label, not the name the sensor advertises, so comparing discovery against
+    /// it rejects every advertiser. The FF30 service is the identity a sensor
+    /// advertises; the transport then accepts the first advertiser of that
+    /// service, which is what a single-sensor kit needs.
+    public static func transportConfiguration(
+        for state: SibionicsState
+    ) -> (restoreIdentifier: String, sensorName: String?) {
+        (
+            restoreIdentifier: SibionicsCentralTransport.restoreIdentifier(
+                forSensor: state.identity.serial
+            ),
+            sensorName: nil
+        )
     }
 
     /// Restore a manager from LoopKit's `rawState`. A state that cannot be
@@ -458,6 +493,9 @@ public final class SibionicsCGMManager: CGMManager {
 
     public var cgmStatusHighlight: DeviceStatusHighlight? {
         withLock {
+            if let reset = resetStatusHighlightLocked() {
+                return reset
+            }
             if needsUpgradeNoticeLocked, hasPublishedReading, session.status == .streaming {
                 return SibionicsStatusHighlight(
                     localizedMessage: SibionicsLocalized.string(
@@ -473,6 +511,37 @@ public final class SibionicsCGMManager: CGMManager {
                 warmingUp: isWarmingUp(now: now())
             )
         }
+    }
+
+    /// The maintenance-reset highlight, or nil when the reset is disabled or not
+    /// due. A forced decision is the policy's "the wear is past its expected end"
+    /// verdict; it is a warning here, never an automatic write.
+    private func resetStatusHighlightLocked() -> DeviceStatusHighlight? {
+        guard state.variant == .sibionics2,
+              SibionicsResetPolicy.isEnabled(state.autoResetDays),
+              !resetInFlight
+        else { return nil }
+
+        let at = now()
+        if let start = lifetimeAnchor(), at >= SibionicsResetPolicy.hardDeadline(start: start) {
+            return SibionicsStatusHighlight(
+                localizedMessage: SibionicsLocalized.string(
+                    "status.maintenanceResetOverdue",
+                    fallback: "Maintenance reset overdue"
+                ),
+                imageName: "exclamationmark.triangle.fill",
+                state: .critical
+            )
+        }
+        guard isResetReminderWindowOpenLocked(now: at) else { return nil }
+        return SibionicsStatusHighlight(
+            localizedMessage: SibionicsLocalized.string(
+                "status.maintenanceResetDue",
+                fallback: "Maintenance reset due"
+            ),
+            imageName: "arrow.triangle.2.circlepath",
+            state: .warning
+        )
     }
 
     public var cgmLifecycleProgress: DeviceLifecycleProgress? {
@@ -609,6 +678,21 @@ public final class SibionicsCGMManager: CGMManager {
         let actions = session.handle(event)
         var statusChanged = apply(actions)
 
+        // The upgrade starts at the first connect, before any page can reach the
+        // live pipeline: the journal is empty, so a cold core would publish a
+        // backlog it never saw the beginning of. The gate stays closed until a
+        // contiguous replay reaches the live frontier.
+        if case .connected = event, pendingUpgradeReplay {
+            pendingUpgradeReplay = false
+            if historyReplay == nil, state.historyReplayCompleted != true {
+                beginUpgradeReplayLocked()
+                // The link is up, so the session's own restore window starts
+                // here rather than from the launch.
+                _ = apply(session.beginHistoryRestore(armDeadline: true))
+                statusChanged = true
+            }
+        }
+
         // A launch-gap replay waits for the link before its timeout starts: a
         // slow connect is not an unfinished history transfer.
         if case .connected = event, historyReplay != nil, replayDeadline == nil {
@@ -657,6 +741,7 @@ public final class SibionicsCGMManager: CGMManager {
 
         if mayReset {
             maybeExecuteAutomaticReset()
+            surfaceResetReminder(now: now())
         }
         if statusChanged {
             notifyStatus()
@@ -869,6 +954,7 @@ public final class SibionicsCGMManager: CGMManager {
         guard !fresh.isEmpty else { return false }
 
         let warmingUp = isWarmingUp(now: now)
+        let pageNewest = fresh.map(\.eventTime).max() ?? now
         var sources: [SibionicsSourceSample] = []
         sources.reserveCapacity(fresh.count)
 
@@ -936,7 +1022,7 @@ public final class SibionicsCGMManager: CGMManager {
                 syncIdentifier: syncIdentifierLocked(index: sample.index),
                 syncVersion: 1,
                 device: device,
-                isBackfill: !Self.isCurrent(sample.at, now: now)
+                isBackfill: Self.isBackfill(sample.at, pageNewest: pageNewest)
             )
         }
 
@@ -1160,13 +1246,20 @@ public final class SibionicsCGMManager: CGMManager {
             lock.unlock()
             return
         }
+        beginUpgradeReplayLocked()
+        lock.unlock()
+
+        notifyStatus()
+    }
+
+    /// The upgrade replay body, with the caller's lock already held. The first
+    /// connect uses it so the journal and pipeline are rebuilt before a single
+    /// page is processed.
+    private func beginUpgradeReplayLocked() {
         beginHistoryReplay(clearJournal: true, reason: "upgrade")
         requestHistory(from: 0)
         persistRuntimeState()
         persistReplayProgress()
-        lock.unlock()
-
-        notifyStatus()
     }
 
     // MARK: - Persistence
@@ -1270,6 +1363,7 @@ public final class SibionicsCGMManager: CGMManager {
         lock.unlock()
         if mayReset {
             maybeExecuteAutomaticReset()
+            surfaceResetReminder(now: now())
         }
         scheduleMaintenanceCheck()
     }
@@ -1335,9 +1429,27 @@ public final class SibionicsCGMManager: CGMManager {
         }
     }
 
-    /// Whether a sample belongs to the live frontier rather than a backlog page:
-    /// 90 seconds behind the phone clock (one missed page plus slack) and up to
-    /// ten minutes ahead (the sensor clock may lead).
+    /// Whether a published sample is a backlog record rather than the newest
+    /// minute of the page that carried it.
+    ///
+    /// The page itself is already known to be a live page (the replay gate and
+    /// ``isCurrent`` decide that). Labelling is then relative to the sensor's own
+    /// newest minute, which is the offset the session observes: a sensor whose
+    /// clock lags the phone by several minutes keeps every index/time pairing
+    /// consistent, so comparing against `now()` with a fixed 90-second window
+    /// would mark every reading of the whole wear as backfill.
+    private static func isBackfill(_ date: Date, pageNewest: Date) -> Bool {
+        date < pageNewest.addingTimeInterval(-SibionicsSessionPolicy.readingInterval)
+    }
+
+    /// Whether a page carries the minute the phone clock is in, rather than a
+    /// continuation of older history.
+    ///
+    /// This is the replay gate's "the series has caught up" test and it is
+    /// deliberately anchored to the caller's clock: a sensor that answers a
+    /// backfill request pages through old minutes, and those pages must not end a
+    /// replay. Sample labelling uses the sensor's own offset instead; see
+    /// ``isBackfill(_:pageNewest:)``.
     private static func isCurrent(_ date: Date, now: Date) -> Bool {
         let delta = date.timeIntervalSince(now)
         return delta >= -90 && delta <= 10 * 60
@@ -1419,6 +1531,82 @@ public final class SibionicsCGMManager: CGMManager {
         )
     }
 
+    // MARK: - Reset settings and reminder
+
+    /// Whether the automatic maintenance reset is on for this sensor. Only a
+    /// SIBIONICS2 sensor can have one.
+    public var isAutomaticResetEnabled: Bool {
+        withLock {
+            state.variant == .sibionics2 && SibionicsResetPolicy.isEnabled(state.autoResetDays)
+        }
+    }
+
+    /// Persist the user's choice for the automatic maintenance reset.
+    ///
+    /// Only SIBIONICS2 has a reset path; every other variant is normalized to the
+    /// disabled sentinel, so a forged call cannot enable one.
+    public func setAutomaticResetEnabled(_ enabled: Bool) {
+        let variant = withLock { state.variant }
+        let days = SibionicsResetPolicy.normalizedDays(
+            variant: variant,
+            persistedDays: enabled
+                ? SibionicsResetPolicy.enabledDays
+                : SibionicsResetPolicy.disabledDays,
+            hasPersistedSetting: true
+        )
+        mutate { $0.autoResetDays = days }
+        SibionicsLogger.info("automatic maintenance reset \(enabled ? "enabled" : "disabled")")
+        notifyStatus()
+    }
+
+    /// Whether the policy wants the user reminded about the reset right now.
+    ///
+    /// This is the *window*, not the throttled event: the notice stays visible
+    /// for the whole four-hour lead so the user can postpone at any point, while
+    /// ``surfaceResetReminder(now:)`` persists and emits the event at most once
+    /// per ``SibionicsResetPolicy/postpone``.
+    public var isResetReminderDue: Bool {
+        withLock { isResetReminderWindowOpenLocked(now: now()) }
+    }
+
+    private func isResetReminderWindowOpenLocked(now at: Date) -> Bool {
+        guard state.variant == .sibionics2,
+              SibionicsResetPolicy.isEnabled(state.autoResetDays),
+              !resetInFlight,
+              let start = lifetimeAnchor(),
+              at < SibionicsResetPolicy.hardDeadline(start: start)
+        else { return false }
+        // A past the hard deadline is the forced warning, not a reminder.
+        return SibionicsResetPolicy.isReminderWindowOpen(
+            now: at,
+            start: start,
+            autoResetDays: state.autoResetDays,
+            postponedUntil: state.postponedUntil
+        )
+    }
+
+    /// Move the reminder - and the automatic reset window - `postpone` into the
+    /// future. Returns false when no reminder is due, so a stale button cannot
+    /// invent a postponement.
+    @discardableResult
+    public func postponeResetReminder() -> Bool {
+        lock.lock()
+        let at = now()
+        guard isResetReminderWindowOpenLocked(now: at) else {
+            lock.unlock()
+            return false
+        }
+        let until = at.addingTimeInterval(SibionicsResetPolicy.postpone)
+        mutate { state in
+            state.lastReminderAt = at
+            state.postponedUntil = until
+        }
+        lock.unlock()
+        SibionicsLogger.info("maintenance reset reminder postponed")
+        notifyStatus()
+        return true
+    }
+
     // MARK: - Reset execution
 
     /// Write the SIBIONICS2 maintenance reset once for the current decision.
@@ -1470,11 +1658,62 @@ public final class SibionicsCGMManager: CGMManager {
 
     /// The automatic writer: called after a session tick. The guard inside
     /// ``executeReset()`` is what makes a still-true decision free.
+    ///
+    /// Two decisions are deliberately not written here:
+    ///
+    /// - A `forced` decision. The policy marks it forced only when the wear is
+    ///   past the point where a reset can still be attempted before the sensor
+    ///   expires; that is a moment for the user to see a warning and decide, not
+    ///   for an unattended write.
+    /// - A decision that opened with the reminder less than
+    ///   ``SibionicsResetPolicy/postpone`` ago. The window opens with the notice,
+    ///   so waiting that long is what makes the notice visible before the write
+    ///   and what makes "remind me in 2 hours" mean something. A user who
+    ///   postpones moves `postponedUntil` and the write waits for that instead.
     private func maybeExecuteAutomaticReset() {
         let at = now()
         updateResetGuard(now: at)
-        guard !resetInFlight, resetDecision(now: at).resetNow else { return }
+        let decision = resetDecision(now: at)
+        guard !resetInFlight, decision.resetNow, !decision.forced else { return }
+        guard isResetReminderWindowOpenLocked(now: at) else { return }
+        let remindedAt = withLock { state.lastReminderAt }
+        guard let remindedAt,
+              at.timeIntervalSince(remindedAt) >= SibionicsResetPolicy.postpone
+        else { return }
         executeReset()
+    }
+
+    /// Persist and surface a due reminder, once per policy interval.
+    ///
+    /// ``SibionicsResetPolicy`` throttles the reminder through `lastReminderAt`,
+    /// so the write here both records that the user was told and starts the
+    /// `postpone` clock. The CGM event carries a stable code, never the serial,
+    /// and is emitted only while the link is streaming and no reset is in
+    /// flight.
+    private func surfaceResetReminder(now at: Date) {
+        guard historyReplay == nil, !resetInFlight else { return }
+        let variant = withLock { state.variant }
+        guard variant == .sibionics2, isResetReminderWindowOpenLocked(now: at) else { return }
+        let decision = resetDecision(now: at)
+        guard decision.showReminder, !decision.forced else { return }
+
+        mutate { $0.lastReminderAt = at }
+        SibionicsLogger.info("maintenance reset reminder surfaced")
+        let event = PersistedCgmEvent(
+            date: at,
+            type: .sensorIssue,
+            deviceIdentifier: "sibionics-\(sampleIdentifierPrefix)",
+            error: CgmEventError(
+                code: "maintenanceResetDue",
+                message: nil,
+                isFatal: false
+            )
+        )
+        delegate.notify { [weak self] delegate in
+            guard let self else { return }
+            delegate?.cgmManager(self, hasNew: [event])
+        }
+        notifyStatus()
     }
 
     /// Let a sent reset's guard expire. The backoff is absolute: whether the

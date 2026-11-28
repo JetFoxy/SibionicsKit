@@ -84,7 +84,6 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         case historyRestoreTimedOut
         case setupTimedOut
         case authenticationFailed
-        case linkLost
 
         public var message: String {
             switch self {
@@ -113,22 +112,17 @@ public final class SibionicsSettingsViewModel: ObservableObject {
                     "onboarding.failure.authenticationFailed",
                     fallback: "The sensor rejected the connection. Check the sensor model and try again."
                 )
-            case .linkLost:
-                return SibionicsUILocalized.string(
-                    "onboarding.failure.linkLost",
-                    fallback: "The sensor link was lost. The app will keep trying."
-                )
             }
         }
 
         /// Map the manager's stable kind. No message text is compared, so a
-        /// wording change cannot reclassify a failure.
+        /// wording change cannot reclassify a failure. The manager has no other
+        /// kind, so every case is reachable.
         public init(_ failure: SibionicsFailure) {
             switch failure {
             case .historyTimeout: self = .historyRestoreTimedOut
             case .setupTimeout: self = .setupTimedOut
             case .authenticationFailed: self = .authenticationFailed
-            case .linkLost, .unknown: self = .linkLost
             }
         }
     }

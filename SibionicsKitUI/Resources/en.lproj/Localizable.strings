@@ -57,6 +57,10 @@
 
 /* Settings: SIBIONICS2 maintenance reset */
 "settings.section.reset" = "Maintenance reset";
+"settings.reset.automatic" = "Automatic maintenance reset";
+"settings.reset.due" = "The maintenance reset is due.";
+"settings.reset.postpone" = "Remind me in 2 hours";
+"settings.reset.footer" = "The automatic reset is off by default. When turned on, this is the same maintenance reset the vendor app performs: it restarts the sensor's wear cycle, and wearing the sensor past its official lifetime is unofficial and not supported by the manufacturer. The reset is only sent automatically when your glucose is steady and in range; if the wear runs past its expected end the kit shows a warning instead of writing on its own.";
 "settings.reset.action" = "Reset sensor now";
 "settings.reset.title" = "Reset the sensor?";
 "settings.reset.explanation" = "This is the same maintenance reset the vendor app performs: it restarts the sensor's wear cycle, and wearing the sensor past its official lifetime is unofficial and not supported by the manufacturer.";
@@ -81,7 +85,6 @@
 "onboarding.failure.historyRestoreTimedOut" = "History restore timed out. Readings resume when the sensor's stored data is available.";
 "onboarding.failure.setupTimedOut" = "Connection setup timed out. Move closer to the sensor and try again.";
 "onboarding.failure.authenticationFailed" = "The sensor rejected the connection. Check the sensor model and try again.";
-"onboarding.failure.linkLost" = "The sensor link was lost. The app will keep trying.";
 
 /* Onboarding: rejected QR payloads */
 "onboarding.error.qrIncomplete" = "This SiBionics sensor code is incomplete or damaged. Scan the label again.";
@@ -114,6 +117,9 @@
 /* Onboarding: QR scanner */
 "onboarding.scanner.instruction" = "Scan the GS1 data-matrix on the sensor package.";
 "onboarding.scanner.chooseAnother" = "Choose another model";
+"onboarding.scanner.manualHint" = "Camera not working? Type the serial or paste the full code from the label.";
+"onboarding.scanner.manualPlaceholder" = "Serial or full code";
+"onboarding.scanner.manualButton" = "Use code";
 "onboarding.camera.missingUsage" = "This app is missing the camera permission description it needs to scan. Add NSCameraUsageDescription to the app's Info.plist.";
 "onboarding.camera.declined" = "Camera access was declined. Grant it in Settings to scan the sensor label.";
 "onboarding.camera.denied" = "Camera access is off for this app. Turn it on in Settings › Privacy › Camera to scan the sensor label.";

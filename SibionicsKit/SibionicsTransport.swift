@@ -60,13 +60,13 @@ public enum SibionicsSessionAction: Equatable, Sendable {
 ///
 /// The UI switches on the kind and localises it; the English phrase in
 /// ``diagnosticDescription`` is for the log only. A wording change can never
-/// reclassify a failure.
+/// reclassify a failure. Every case here is produced by
+/// ``SibionicsConnectionSession``; the copy table has no kind the session never
+/// emits.
 public enum SibionicsFailure: String, Equatable, Sendable {
     case historyTimeout
     case setupTimeout
     case authenticationFailed
-    case linkLost
-    case unknown
 }
 
 /// User-facing connection state. `.wrongVariant` and `.addressUnavailable` are

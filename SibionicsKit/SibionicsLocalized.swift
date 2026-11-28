@@ -35,16 +35,6 @@ public extension SibionicsFailure {
                 "status.failure.authenticationFailed",
                 fallback: "Authentication failed"
             )
-        case .linkLost:
-            return SibionicsLocalized.string(
-                "status.failure.linkLost",
-                fallback: "Sensor link lost"
-            )
-        case .unknown:
-            return SibionicsLocalized.string(
-                "status.failure.unknown",
-                fallback: "Sensor link failed"
-            )
         }
     }
 
@@ -54,8 +44,6 @@ public extension SibionicsFailure {
         case .historyTimeout: return "History restore timed out"
         case .setupTimeout: return "Connection setup timed out"
         case .authenticationFailed: return "Authentication failed"
-        case .linkLost: return "Sensor link lost"
-        case .unknown: return "Sensor link failed"
         }
     }
 }

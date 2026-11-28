@@ -185,8 +185,12 @@ public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
 
     public let restoreIdentifier: String
 
-    /// Advertised name to match while scanning. Nil accepts the first sensor
-    /// advertising FF30, which is what a single-sensor app did before.
+    /// Advertised name to compare while scanning, for a diagnostic notice only.
+    ///
+    /// Nil (the manager's choice) accepts the first sensor advertising FF30,
+    /// which is what a single-sensor app did before. A non-nil name never rejects
+    /// an advertiser: the persisted serial is a derived display window, not the
+    /// advertised name, so a mismatch is logged and the advertiser is accepted.
     public let sensorName: String?
 
     private let queue: DispatchQueue
@@ -587,10 +591,20 @@ public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
     }
 
     private func matchesExpectedName(_ name: String?) -> Bool {
-        guard let sensorName else { return true }
-        guard let name else { return false }
-        return name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            == sensorName.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        !Self.isNameMismatch(advertisedName: name, sensorName: sensorName)
+    }
+
+    /// Whether an advertiser's name differs from the configured one.
+    ///
+    /// This is diagnostic only. The sensor is identified by the FF30 service it
+    /// advertises; the persisted `identity.serial` a configured name may carry is
+    /// an eleven-character display window, not the advertised name, so a
+    /// rejection on this comparison left a real sensor undiscoverable.
+    static func isNameMismatch(advertisedName: String?, sensorName: String?) -> Bool {
+        guard let sensorName, let advertisedName else { return false }
+        let advertised = advertisedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expected = sensorName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return advertised.uppercased() != expected.uppercased()
     }
 }
 
@@ -636,7 +650,14 @@ extension SibionicsCentralTransport: CBCentralManagerDelegate {
         else { return }
 
         restoredPeripheral = peripherals.first { matchesExpectedName($0.name) }
-            ?? (sensorName == nil ? peripherals.first : nil)
+            ?? peripherals.first
+        if sensorName != nil,
+           let restored = restoredPeripheral,
+           Self.isNameMismatch(advertisedName: restored.name, sensorName: sensorName) {
+            SibionicsLogger.info(
+                "restored peripheral name differs from the configured name; accepting it on the FF30 service"
+            )
+        }
     }
 
     public func centralManager(
@@ -647,7 +668,13 @@ extension SibionicsCentralTransport: CBCentralManagerDelegate {
     ) {
         guard central === self.central, isScanning else { return }
         let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        guard matchesExpectedName(advertisedName ?? peripheral.name) else { return }
+        if Self.isNameMismatch(advertisedName: advertisedName ?? peripheral.name, sensorName: sensorName) {
+            // Advisory: the name is not the sensor's identity, only the FF30
+            // service is. Never log the name itself: it may carry the serial.
+            SibionicsLogger.info(
+                "advertiser name differs from the configured name; accepting it on the FF30 service"
+            )
+        }
 
         stopScan()
         self.peripheral = peripheral
