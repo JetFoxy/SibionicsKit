@@ -493,6 +493,17 @@ public final class SibionicsCGMManager: CGMManager {
 
     public var cgmStatusHighlight: DeviceStatusHighlight? {
         withLock {
+            // A failure or an inoperable sensor outranks every advisory: the user
+            // must see why no readings are arriving, not that a reset is due.
+            switch session.status {
+            case .wrongVariant, .addressUnavailable, .failed:
+                return Self.statusHighlight(
+                    for: session.status,
+                    warmingUp: isWarmingUp(now: now())
+                )
+            default:
+                break
+            }
             if let reset = resetStatusHighlightLocked() {
                 return reset
             }
@@ -820,13 +831,19 @@ public final class SibionicsCGMManager: CGMManager {
         // in wire order or descending, and may repeat an index.
         let ordered = Self.orderedUnique(readings)
         let now = now()
+        // Captured before the page is folded into the session: the newest sample
+        // the session already holds is what tells how far the sensor's own clock
+        // runs behind.
+        let clockLag = sensorClockLag(now: now)
         let replayActiveBefore = historyReplay != nil
         let wasRestoring = session.status == .restoringHistory
         // While the manager owns a replay, the page is history even if it
         // touches the current minute: the session must not leave `.restoring`
         // on a history page, or the next page would be mistaken for a restart.
         let pageIsLive = !replayActiveBefore
-            && (!wasRestoring || ordered.contains { Self.isCurrent($0.eventTime, now: now) })
+            && (!wasRestoring || ordered.contains {
+                Self.isCurrent($0.eventTime, now: now, clockLag: clockLag)
+            })
 
         var statusChanged = apply(session.handleReadings(ordered, live: pageIsLive))
 
@@ -840,9 +857,9 @@ public final class SibionicsCGMManager: CGMManager {
         refineSessionStartFromReplay(ordered, now: now)
 
         if historyReplay != nil {
-            statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
+            statusChanged = ingestReplayPage(ordered, now: now, clockLag: clockLag) || statusChanged
         } else if beginGapReplayIfNeeded(ordered, now: now) {
-            statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
+            statusChanged = ingestReplayPage(ordered, now: now, clockLag: clockLag) || statusChanged
         } else {
             statusChanged = process(ordered, now: now) || statusChanged
         }
@@ -860,7 +877,11 @@ public final class SibionicsCGMManager: CGMManager {
     /// the current minute. That page is processed normally afterwards, so its
     /// readings are fed exactly once and the pipeline warmed by the replay
     /// carries straight into live publication.
-    private func ingestReplayPage(_ ordered: [SibionicsReading], now: Date) -> Bool {
+    private func ingestReplayPage(
+        _ ordered: [SibionicsReading],
+        now: Date,
+        clockLag: TimeInterval
+    ) -> Bool {
         guard let replay = historyReplay else { return process(ordered, now: now) }
 
         if replay.isContiguous, let next = replay.nextExpectedIndex {
@@ -869,13 +890,17 @@ public final class SibionicsCGMManager: CGMManager {
             let gapless = zip(continuation, continuation.dropFirst())
                 .allSatisfy { $1.index == $0.index + 1 }
             if startsAtNext, gapless,
-               continuation.contains(where: { Self.isCurrent($0.eventTime, now: now) }) {
+               continuation.contains(where: {
+                   Self.isCurrent($0.eventTime, now: now, clockLag: clockLag)
+               }) {
                 lastReplayError = nil
                 let statusChanged = clearActiveReplay(reason: "complete")
                 return process(continuation, now: now) || statusChanged
             }
             if continuation.isEmpty,
-               ordered.contains(where: { Self.isCurrent($0.eventTime, now: now) }) {
+               ordered.contains(where: {
+                   Self.isCurrent($0.eventTime, now: now, clockLag: clockLag)
+               }) {
                 // The live page re-delivered minutes the replay already holds.
                 // The series is complete; nothing new is publishable.
                 lastReplayError = nil
@@ -1442,17 +1467,48 @@ public final class SibionicsCGMManager: CGMManager {
         date < pageNewest.addingTimeInterval(-SibionicsSessionPolicy.readingInterval)
     }
 
-    /// Whether a page carries the minute the phone clock is in, rather than a
-    /// continuation of older history.
+    /// Whether a page carries the minute the phone clock is in, or the sensor's
+    /// own live minute when its clock is known to lag.
     ///
-    /// This is the replay gate's "the series has caught up" test and it is
-    /// deliberately anchored to the caller's clock: a sensor that answers a
-    /// backfill request pages through old minutes, and those pages must not end a
-    /// replay. Sample labelling uses the sensor's own offset instead; see
-    /// ``isBackfill(_:pageNewest:)``.
-    private static func isCurrent(_ date: Date, now: Date) -> Bool {
-        let delta = date.timeIntervalSince(now)
+    /// This is the replay gate's "the series has caught up" test. It must not be a
+    /// fixed comparison with `now()`: a sensor whose clock runs minutes behind
+    /// keeps every index/time pairing consistent, so a contiguous replay would
+    /// never look current and would end in a timeout on every upgrade. The lag is
+    /// measured from the newest sample the session already holds, capped at
+    /// ``maximumAssumedClockLag`` so a deep backlog replay cannot make its old
+    /// pages look current. Sample labelling uses the page's own newest minute
+    /// instead; see ``isBackfill(_:pageNewest:)``.
+    private static func isCurrent(
+        _ date: Date,
+        now: Date,
+        clockLag: TimeInterval
+    ) -> Bool {
+        let delta = date.timeIntervalSince(now) + clockLag
         return delta >= -90 && delta <= 10 * 60
+    }
+
+    /// The largest offset the replay gate attributes to the sensor's clock rather
+    /// than to a backlog.
+    ///
+    /// A page can only be told apart from a backlog page by how close it is to
+    /// the phone clock; the sensor's own timestamps cannot separate drift from a
+    /// page that is genuinely old. Three reading intervals therefore covers a
+    /// clock that runs a few minutes behind (the old fixed window tolerated 90
+    /// seconds) without letting a multi-minute backlog page pass for the live
+    /// minute.
+    static let maximumAssumedClockLag: TimeInterval =
+        3 * SibionicsSessionPolicy.readingInterval
+
+    /// How far the sensor's own clock runs behind the caller's, from the newest
+    /// sample the session held before the current page.
+    ///
+    /// A healthy stream delivers a page about one reading interval after its
+    /// newest minute, so that interval is subtracted; everything beyond it is
+    /// drift (or backlog, which the caller caps).
+    private func sensorClockLag(now: Date) -> TimeInterval {
+        guard let newest = session.lastSampleAt else { return 0 }
+        let drift = now.timeIntervalSince(newest) - SibionicsSessionPolicy.readingInterval
+        return min(max(drift, 0), Self.maximumAssumedClockLag)
     }
 
     private static func isTerminal(_ status: SibionicsSessionStatus) -> Bool {
@@ -1612,17 +1668,21 @@ public final class SibionicsCGMManager: CGMManager {
     /// Write the SIBIONICS2 maintenance reset once for the current decision.
     ///
     /// The comfort gate has the last word: a decision that is not `resetNow`
-    /// writes nothing. After a write the guard suppresses another automatic
-    /// attempt for ``autoResetBackoff`` and discards pre-reset notifications
-    /// until the link drops, because the sensor is rebooting. The reset's date
-    /// and result are persisted (hashed identifier only, never the serial) so
-    /// the settings screen can show them.
+    /// writes nothing. So does a policy that is switched off: a host call cannot
+    /// turn a disabled setting into a write. After a write the guard suppresses
+    /// another automatic attempt for ``autoResetBackoff`` and discards pre-reset
+    /// notifications until the link drops, because the sensor is rebooting. The
+    /// reset's date and result are persisted (hashed identifier only, never the
+    /// serial) so the settings screen can show them.
     ///
     /// - Returns: true when the packet was sent.
     @discardableResult
     public func executeReset() -> Bool {
         lock.lock()
-        guard !resetInFlight, historyReplay == nil else {
+        guard !resetInFlight,
+              historyReplay == nil,
+              SibionicsResetPolicy.isEnabled(state.autoResetDays)
+        else {
             lock.unlock()
             return false
         }

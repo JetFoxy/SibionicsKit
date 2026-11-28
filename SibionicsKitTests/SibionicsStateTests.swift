@@ -160,6 +160,52 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(SibionicsStateDecoder.decode(raw), state)
     }
 
+    /// The previous release had no reset toggle and stored `22` for every
+    /// SIBIONICS2 sensor. That value cannot be a user choice, so a version-1 or
+    /// versionless state decodes with the reset disabled; a version-2 state keeps
+    /// `22` because only the toggle can write it.
+    func testVersionlessStateWithOldResetDefaultMigratesToDisabled() throws {
+        let identity = SibionicsIdentity(
+            serial: serial,
+            batch: "LT12345678",
+            shortCode: "ABCD1270",
+            probeCode: nil,
+            variant: .sibionics2
+        )
+        let state = SibionicsState(
+            identity: identity,
+            sensitivity: 1.44,
+            autoResetDays: SibionicsResetPolicy.enabledDays
+        )
+        XCTAssertEqual(state.schemaVersion, SibionicsState.currentSchemaVersion)
+
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try JSONEncoder().encode(state)) as? [String: Any]
+        )
+        object.removeValue(forKey: "schemaVersion")
+
+        func decode(_ object: [String: Any]) throws -> SibionicsState? {
+            SibionicsStateDecoder.decode([
+                SibionicsState.rawStateKey: try JSONSerialization.data(withJSONObject: object),
+            ])
+        }
+
+        let versionless = try XCTUnwrap(decode(object))
+        XCTAssertEqual(versionless.schemaVersion, SibionicsState.currentSchemaVersion)
+        XCTAssertEqual(versionless.autoResetDays, SibionicsResetPolicy.disabledDays)
+        XCTAssertFalse(SibionicsResetPolicy.isEnabled(versionless.autoResetDays))
+
+        object["schemaVersion"] = 1
+        XCTAssertEqual(try decode(object)?.autoResetDays, SibionicsResetPolicy.disabledDays)
+
+        // A value written by this build is an explicit choice and is kept.
+        object["schemaVersion"] = 2
+        XCTAssertEqual(
+            try decode(object)?.autoResetDays,
+            SibionicsResetPolicy.enabledDays
+        )
+    }
+
     /// A state written before the reset record existed must decode: both
     /// fields are optional, and the upgrade path cannot carry them.
     func testStateWithoutResetRecordDecodes() throws {
@@ -203,7 +249,7 @@ final class SibionicsStateTests: XCTestCase {
         )
 
         XCTAssertEqual(decoded.schemaVersion, SibionicsState.currentSchemaVersion)
-        XCTAssertEqual(SibionicsState.currentSchemaVersion, 1)
+        XCTAssertEqual(SibionicsState.currentSchemaVersion, 2)
         XCTAssertEqual(decoded.identity, state.identity)
         XCTAssertEqual(decoded.variant, state.identity.variant)
         XCTAssertEqual(decoded.journalFile, SibionicsState.journalFile(forSerial: serial))

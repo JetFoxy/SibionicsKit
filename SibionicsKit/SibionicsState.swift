@@ -19,12 +19,15 @@ import SibionicsCore
 public struct SibionicsState: Codable, Equatable {
     /// The newest schema this build writes and reads.
     ///
-    /// A state written by a later release carries a higher number and is
-    /// rejected as a whole instead of being decoded into a shape this build
-    /// would then overwrite. Every field added after the first release is
-    /// optional in the decoder and defaults here, so a versionless state (the
-    /// first release wrote no version) still decodes and is not lost.
-    public static let currentSchemaVersion = 1
+    /// Version 1 is the first release. Version 2 distinguishes a persisted
+    /// `autoResetDays` from the value version 1 always wrote: that build had no
+    /// toggle and stored `22` for every SIBIONICS2 sensor, so a stored `22` under
+    /// version 1 or no version is the old default, not a user choice, and decodes
+    /// as disabled. Every field added after the first release is optional in the
+    /// decoder and defaults here, so a versionless state still decodes. A version
+    /// this build does not know is rejected as a whole instead of being decoded
+    /// into a shape this build would then overwrite.
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var identity: SibionicsIdentity
@@ -161,23 +164,26 @@ public struct SibionicsState: Codable, Equatable {
 
     /// Decodes a state written by any released build.
     ///
-    /// - The schema version defaults to `1` when absent; that is the shape the
-    ///   first release wrote, and it carried every field this initializer can
-    ///   default.
+    /// - A missing schema version means version 1, the shape the first release
+    ///   wrote: every field is either present or defaulted here.
     /// - A version newer than ``currentSchemaVersion`` is rejected, so a state a
     ///   later release wrote is never silently down-converted and overwritten.
     /// - Only `identity` is required. Every other field falls back to the same
     ///   value the memberwise initializer would have chosen, so a release that
     ///   adds a field cannot make an existing user's sensor undecodable.
+    /// - Version 1 stored `autoResetDays = 22` for every SIBIONICS2 sensor, and
+    ///   had no UI that could have set it. Migrating that value to the disabled
+    ///   sentinel is what makes the new default-off reset reach existing users;
+    ///   version 2 and later keep `22` because it can only be an explicit choice.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let version = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
-            ?? Self.currentSchemaVersion
-        guard version >= 1, version <= Self.currentSchemaVersion else {
+        let storedVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+            ?? 1
+        guard storedVersion >= 1, storedVersion <= Self.currentSchemaVersion else {
             throw DecodingError.dataCorruptedError(
                 forKey: .schemaVersion,
                 in: container,
-                debugDescription: "SibionicsState schema \(version) is not supported by this build"
+                debugDescription: "SibionicsState schema \(storedVersion) is not supported by this build"
             )
         }
         guard let identity = try container.decodeIfPresent(
@@ -195,7 +201,7 @@ public struct SibionicsState: Codable, Equatable {
 
         let variant = try container.decodeIfPresent(SibionicsVariant.self, forKey: .variant)
             ?? identity.variant
-        self.schemaVersion = version
+        self.schemaVersion = Self.currentSchemaVersion
         self.identity = identity
         self.variant = variant
         self.protocolMode = try container.decodeIfPresent(
@@ -226,12 +232,18 @@ public struct SibionicsState: Codable, Equatable {
         }
         self.journalFile = try container.decodeIfPresent(String.self, forKey: .journalFile)
             ?? Self.journalFile(forSerial: identity.serial)
-        self.autoResetDays = try container.decodeIfPresent(Int.self, forKey: .autoResetDays)
+        var days = try container.decodeIfPresent(Int.self, forKey: .autoResetDays)
             ?? SibionicsResetPolicy.normalizedDays(
                 variant: variant,
                 persistedDays: SibionicsResetPolicy.defaultDays,
                 hasPersistedSetting: false
             )
+        if storedVersion < 2, days == SibionicsResetPolicy.enabledDays {
+            // Version 1 had no toggle and always wrote the 22-day default, so
+            // this value cannot be a user choice.
+            days = SibionicsResetPolicy.disabledDays
+        }
+        self.autoResetDays = days
         self.postponedUntil = try container.decodeIfPresent(Date.self, forKey: .postponedUntil)
         self.lastReminderAt = try container.decodeIfPresent(Date.self, forKey: .lastReminderAt)
         self.lastResetAt = try container.decodeIfPresent(Date.self, forKey: .lastResetAt)

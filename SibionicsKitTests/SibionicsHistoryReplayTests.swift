@@ -930,6 +930,40 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         XCTAssertGreaterThan(fetch(manager).count, 0)
     }
 
+    /// A sensor whose own clock lags by minutes must still finish its upgrade
+    /// replay: the replay's "reached the live minute" test uses the observed
+    /// offset, not a fixed comparison with the phone clock.
+    func testLaggingClockReplayCompletesAndPublishes() {
+        let clock = Clock()
+        // The sensor's clock runs five minutes behind the phone; its start is
+        // derived from its own pages, so indexes and event times agree.
+        let sensorStart = clock.date.addingTimeInterval(-3 * 60 * 60 - 5 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: sensorStart,
+            sessionStartVerified: true,
+            lastIndex: 180
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        driveToStreaming(transport)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        // The contiguous series ends at the sensor's live minute, which is five
+        // minutes behind the phone clock: the old fixed window never accepted it.
+        emitPages(transport, from: 1, through: 180, pageSize: 20, sessionStart: sensorStart)
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        emitPages(transport, from: 181, through: 185, sessionStart: sensorStart)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertNil(manager.lastReplayError)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
     @MainActor
     func testUpgradeNoticeIsSurfacedWithFirstReading() {
         let clock = Clock()
@@ -1233,6 +1267,10 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         XCTAssertEqual(transport.resetWrites.count, 0)
         XCTAssertNil(manager.currentState.lastResetAt)
         XCTAssertNil(manager.currentState.lastReminderAt)
+        // Even a manual host call cannot write with the policy off.
+        XCTAssertFalse(manager.executeReset())
+        XCTAssertEqual(transport.resetWrites.count, 0)
+        XCTAssertNil(manager.currentState.lastResetResult)
     }
 
     @MainActor
@@ -1344,6 +1382,36 @@ final class SibionicsHistoryReplayTests: XCTestCase {
 
         XCTAssertEqual(transport.resetWrites.count, 1)
         XCTAssertEqual(manager.currentState.lastResetAt, clock.date)
+    }
+
+    /// A terminal session outranks the reset advisory: the user must see why no
+    /// readings are arriving.
+    func testFailureHighlightOutranksTheResetReminder() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-22 * 24 * 60 * 60 + 2 * 60 * 60)
+        let state = SibionicsState(
+            identity: identity(variant: .sibionics2),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            autoResetDays: SibionicsResetPolicy.enabledDays
+        )
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        XCTAssertTrue(manager.isResetReminderDue, "the reminder would otherwise be shown")
+
+        transport.emit(.connected)
+        transport.emit(.servicesResolved)
+        transport.emit(.addressResolved([]))
+
+        XCTAssertEqual(manager.session.status, .addressUnavailable)
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            SibionicsLocalized.string(
+                "status.addressUnavailable",
+                fallback: "Sensor address unavailable"
+            )
+        )
     }
 
     func testForcedDecisionDoesNotResetAutomatically() {

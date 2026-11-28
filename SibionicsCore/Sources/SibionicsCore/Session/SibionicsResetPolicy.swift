@@ -125,10 +125,11 @@ public enum SibionicsResetPolicy {
     ///
     /// - A start at or before the epoch, or a clock before the start, decides
     ///   nothing.
-    /// - At or past the hard deadline the decision is forced, regardless of the
-    ///   setting, a postponement or the glucose. It does not clear the comfort
-    ///   gate for an automatic writer: `forced` is a warning for the user to act
-    ///   on, and callers must never write a reset on it without a tap.
+    /// - At or past the hard deadline the decision is forced: `resetNow` and
+    ///   `forced` are both true, regardless of the setting, a postponement or the
+    ///   glucose. Callers must not act on it: the manager shows it as a warning,
+    ///   never writes it automatically, and refuses even a manual write while the
+    ///   setting is off.
     /// - The reminder first appears when the window opens (`dueAt -
     ///   reminderLead`), is suppressed while postponed, and repeats no more
     ///   often than `postpone`.
@@ -136,10 +137,11 @@ public enum SibionicsResetPolicy {
     ///   80 and 180 mg/dL inclusive and the rate is at most 2 mg/dL/min in
     ///   either direction; both values must be finite.
     ///
-    /// A disabled setting suppresses `resetNow`, not `showReminder`: Kotlin
-    /// computes the reminder from the fallback due date before checking
-    /// `isEnabled`, and this port keeps that behaviour for parity. Callers that
-    /// do not want a reminder for a disabled reset filter it themselves.
+    /// A disabled setting suppresses `resetNow` everywhere except the forced
+    /// branch above. It does not suppress `showReminder`: Kotlin computes the
+    /// reminder from the fallback due date before checking `isEnabled`, and this
+    /// port keeps that for parity. The manager filters it, so a disabled policy
+    /// shows neither a reminder nor a warning.
     ///
     /// `nil` for `postponedUntil` or `lastReminderAt` replaces Kotlin's `0`
     /// sentinel for "not postponed" and "never reminded".
