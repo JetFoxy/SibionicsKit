@@ -1,9 +1,10 @@
 # Hardware validation
 
 **This file is a template until the repository owner fills it in. No row has been run.**
-Every cell below reads `Not run`. A variant stays experimental (`isHardwareVerified == false`)
-until its own row records a `Pass` in every column. The repository stays a prerelease until
-then; do not tag a release on the strength of the simulator suite.
+Every cell below reads `Not run`. A variant stays experimental until its own row is complete
+under the acceptance rules below *and* `SibionicsVariant.isHardwareVerified` is edited for it
+(see "Closing a row"). The repository stays a prerelease until then; do not tag a release on
+the strength of the simulator suite.
 
 The kit has no hardware verification yet. Nothing in this file is a claim about accuracy,
 lifetime in service, or vendor support.
@@ -11,8 +12,15 @@ lifetime in service, or vendor support.
 ## Matrix
 
 Columns: setup, first reading, 24 h run, airplane-mode reconnect, app restart with state
-restoration, sensor end, firmware, runner. A cell records `Pass`, `Fail`, `Not run` or
-`Unsupported`, with a one-line note where a failure needs explaining.
+restoration, sensor end, firmware, runner. The six run columns record `Pass`, `Fail`, `Not run`
+or `Unsupported`, with a one-line note where a failure needs explaining. Firmware records the
+version string the sensor or its own app reports, or `not exposed`. Runner records a role.
+Acceptance is per column, so a row can pass: every run column `Pass`, Firmware recorded (a
+version or `not exposed`), Runner non-empty.
+
+`Unsupported` is the record for a variant that cannot resolve its Bluetooth address through
+GATT. That is a result, not something to patch with private API; it fails the row for release
+purposes.
 
 | Variant | Setup | First reading | 24 h run | Airplane-mode reconnect | App restart with state restoration | Sensor end | Firmware | Runner |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -21,9 +29,6 @@ restoration, sensor end, firmware, runner. A cell records `Pass`, `Fail`, `Not r
 | GS1 CN (`chinese`) | Not run | Not run | Not run | Not run | Not run | Not run | Not run | Not run |
 | SiBionics 2 (`sibionics2`) | Not run | Not run | Not run | Not run | Not run | Not run | Not run | Not run |
 | GS3 (`gs3`) | Not run | Not run | Not run | Not run | Not run | Not run | Not run | Not run |
-
-`Unsupported` is the record for a variant that cannot resolve its Bluetooth address through
-GATT. That is a result, not something to patch with private API.
 
 ## How to run a row
 
@@ -60,19 +65,37 @@ What each column means:
    restored, the missing history is replayed, and the warm-up is not restarted.
 6. **Sensor end** — plan the wear to reach the end of the official lifetime (14 days for GS1
    EU, Hematonix, GS1 CN and GS3; 22 days for SiBionics 2). `Pass` means lifetime progress
-   reaches 100% / critical at the official lifetime, and no screen presents remaining wear,
-   or wear already used, as longer than the official window. Record what the UI showed on the
-   day after the official end. A `Fail` here is a release blocker.
-   The manager's `hasSensorLife` guard uses the variant's longer `expectedLifetime`
-   (23 days for SiBionics 2, plus 36 hours for GS3), so a sensor that keeps streaming is not
-   cut off by the driver. That guard is internal and never displayed; the row judges the
-   advertising, not the guard.
+   reaches 100% / critical at the official lifetime and no screen presents remaining wear, or
+   wear already used, as longer than the official window. Record what the UI showed on the day
+   after the official end. A `Fail` here is a release blocker.
+
+   The driver's session-validity window is longer than the official lifetime, and the owner
+   must know this before judging the column. `SibionicsCGMManager.hasSensorLife` compares the
+   sensor's age with `SibionicsVariant.expectedLifetime`, and that result is
+   `CGMManagerStatus.hasValidSensorSession` (`SibionicsCGMManager.swift:450, 1304-1308`). The
+   host consumes that status and logs "Sensor session started"/"Sensor session ended" on the
+   transition, so it is not an internal display detail. The exact values are:
+
+   | Variant | Official lifetime | `expectedLifetime` (session stays valid) | Beyond official |
+   | --- | --- | --- | --- |
+   | GS1 EU, Hematonix, GS1 CN | 14 days | 23 days 19 h 41 m (`572 h - 19 min`) | +9 days 19 h 41 m |
+   | SiBionics 2 | 22 days | 23 days | +1 day |
+   | GS3 | 14 days | 15 days 12 h | +1 day 12 h |
+
+   So the kit, and the host, keep treating the session as valid past the official end for that
+   extra window. That is the current behaviour, not an advertisement, and the row must record
+   it rather than assume the session ends at the official lifetime. Ending it at the official
+   window would be a code change with its own test, not a documentation edit.
+
 7. **Firmware** — the kit does not read a firmware string. Record what the sensor or its
    own app reports; if nothing is exposed, write `not exposed` rather than guessing.
 8. **Runner** — a role, not a name: `owner`, or `owner + <role>` if someone else watched.
    No personal names, no device names.
 
-Pass means every cell in the row says `Pass`. Anything else leaves the variant experimental.
+A row is complete when every run column (setup through sensor end) says `Pass`, the Firmware
+cell holds a version or `not exposed`, and the Runner cell is non-empty. Anything else leaves
+the variant experimental. A complete row is still not a release by itself: the app only reads
+`isHardwareVerified` from source, so the closure step below is mandatory.
 
 ### Where the evidence lives
 
@@ -88,6 +111,25 @@ Attach nothing from a real sensor to this repository. A support report may quote
 diagnostics export only after removing sensor identifiers and timestamps that identify the
 wear.
 
+### Closing a row
+
+The app does not read this file. `SibionicsVariant.isHardwareVerified` is a computed constant
+that returns `false` (`SibionicsCore/Sources/SibionicsCore/Setup/SibionicsVariant.swift:83-85`),
+and `SibionicsVariantTests.testVariantIsExperimentalUntilHardwareVerified` asserts that no
+variant is verified. A completed row changes nothing in the app until the source changes:
+
+1. Edit `isHardwareVerified` to return true for that variant only, for example
+   `switch self { case .eu: true; default: false }`. Do not flip a variant whose row is not
+   complete.
+2. Update `testVariantIsExperimentalUntilHardwareVerified` to assert exactly that set, so a
+   second variant cannot be flipped without its own row.
+3. Run the kit tests and the full scheme. The setup confirmation gate follows the constant
+   (`SibionicsKitUI/SibionicsSettingsViewModel.swift:303`), so the variant stops asking for
+   the experimental acknowledgement; that is the intended effect.
+4. Commit the row, the constant and the test together, and name the row in the commit message.
+
+Until step 1 lands, this file is evidence, not state.
+
 ## Upgrade path check
 
 **Not run.** Steps 2 and 3 of the task brief (running rows on real hardware) were not
@@ -99,7 +141,9 @@ active sensor from the previous SiBionics driver:
    present (the new manager keeps `SiBionicsCGMManager` as its identifier).
 3. Confirm one live reading arrives after the replay.
 4. Confirm the calibration-drop notice appeared once, with the first published reading, and
-   that acknowledging it keeps it dismissed for that sensor.
+   that acknowledging it keeps it dismissed for the current session epoch. The acknowledgement
+   is stored per epoch, not per sensor: a reset on the same sensor starts a new epoch and the
+   notice appears once more.
 
 Record the outcome in a dated note below the matrix. Until this is done, the upgrade path is
 covered only by unit tests (`SibionicsStateTests`, `SibionicsSettingsViewModelTests`) and by
@@ -107,15 +151,15 @@ simulator runs.
 
 ## DIY ethics checklist
 
-The checklist is `AndroidAPS/docs/diy-ethics.md` (on the owner's machine:
-`/Users/jetcat/Projects/Dia/AndroidAPS/docs/diy-ethics.md`; the AndroidAPS checkout is a
-sibling of this repository). That file is written for pump drivers, so its actuator-command
-section has no counterpart here: a CGM reader moves no insulin. Its white-zone items and its
-"Vendor as hostage, not enemy" section apply, and they are the ten rows below.
+The checklist is `AndroidAPS/docs/diy-ethics.md` in the sibling AndroidAPS checkout (from this
+repository: `../AndroidAPS/docs/diy-ethics.md`; the file is untracked in that checkout, so other
+clones may not have it). That file is written for pump drivers, so its actuator-command section
+has no counterpart here: a CGM reader moves no insulin. Its white-zone items and its "Vendor as
+hostage, not enemy" section apply, and they are the ten rows below.
 
 An item is `Pass` with a file or test as evidence — or, for the capture origin, a dated owner
 attestation. `Unverified` is kept only where the evidence genuinely does not exist in the
-repository; it is not a `no`, but it must be closed before the matrix can claim a pass.
+repository; it is not a `no`, but it must be closed before a release is claimed.
 
 Result: **nine of ten items pass; one is `Unverified`** (`Conservative, gated writes`: the
 maintenance reset ships enabled and has never run on a sensor). The capture origin is a dated
@@ -128,10 +172,10 @@ disclose.
 | No business circumvention | Pass | The kit adds no payment, licence, subscription or region check, and contains no purchase, entitlement or network code. Variant selection follows the label on the sensor the user bought; it bypasses nothing because the sensor's local protocol has no such gate. MIT-licensed, with no monetisation path. | None. |
 | No device/infrastructure abuse | Pass | One BLE central per sensor: it scans for the FF30 service with `AllowDuplicates: false`, connects, subscribes, and disconnects only its own peripheral (`SibionicsKit/SibionicsCentralTransport.swift:445-449, 279, 394`). No jamming, scan flooding, scraping or forced-disconnect code, and no call that could disconnect another app's link. No backend traffic. | None. |
 | No shipped deception of vendor systems | Pass | No cloud or companion service exists in the kit, so there is no origin or identity to forge and no access control to defeat. The V120 handshake presents the variant's product-line application identifier to the user's own sensor — what the official app presents for that hardware — and `NOTICE` documents it. No bond or identity spoofing. | None. |
-| Don't ship vendor master secrets | Pass | Only the five product-line app IDs and registration keys ship (`SibionicsCore/Sources/SibionicsCore/Setup/SibionicsVariant.swift:25-48`), all already public in JugglucoNG per `NOTICE`; no firmware image, signing key or backend credential is in the tree. Per-user material (serial, address, probe code) stays in the manager's persisted state and is never logged; log lines carry a hashed identifier (`SibionicsKit/SibionicsLogger.swift`). | Per-user pairing identifiers live in LoopKit's persisted `rawState`, not the Keychain. No session key, password or backend credential is persisted. Move them to secure storage if a future protocol adds one. |
-| Conservative, gated writes | Unverified | The only writes are the V120 history request and the SIBIONICS2 maintenance reset. The reset is gated by `SibionicsResetPolicy` (22-day window, 4-hour lead, 2-hour postpone, glucose 80–180 mg/dL, rate at most 2 mg/dL/min, six-hour backoff; only SIBIONICS2 can enable it) and is covered by `SibionicsResetPolicyTests` and the manager tests. It ships enabled and has never been exercised on a sensor. | The checklist requires an irreversible write to be exercised on hardware before it is trusted. Closes with the first hardware row that runs a reset; until then this row stays `Unverified`. |
+| Don't ship vendor master secrets | Pass | Only the five product-line app IDs and registration keys ship (`SibionicsCore/Sources/SibionicsCore/Setup/SibionicsVariant.swift:25-48`), all already public in JugglucoNG per `NOTICE`; no firmware image, signing key or backend credential is in the tree. The per-user material (serial, address, probe code) is an identifier of the user's own sensor, not a credential: the sensor accepts the connection without a user secret, so knowing the serial grants no access. Log lines carry a hashed identifier (`SibionicsKit/SibionicsLogger.swift`). | The serial and address are persisted in LoopKit's `rawState`, which travels with app backups, rather than in the Keychain. That is a privacy consideration, not a leaked secret: no session key, password or backend credential is persisted. If a future protocol adds one, it belongs in secure storage. |
+| Conservative, gated writes | Unverified | The only state-changing command is the SIBIONICS2 maintenance reset; the other writes are the V120 handshake/authentication frames and history requests that every connection needs. The reset is gated by `SibionicsResetPolicy` (22-day window, 4-hour lead, 2-hour postpone, glucose 80–180 mg/dL, rate at most 2 mg/dL/min, six-hour backoff; only SIBIONICS2 can enable it) and is covered by `SibionicsResetPolicyTests` and the manager tests. It ships enabled and has never been exercised on a sensor. | The checklist requires an irreversible write to be exercised on hardware before it is trusted. Closes with the first hardware row that runs a reset; until then this row stays `Unverified`. |
 | Fail-safe | Pass | Publication requires a finite pipeline value inside 39–500 mg/dL, past warm-up, with no replay in flight and a non-terminal session; a reading older than 15 minutes cannot move the reset comfort gate; a wrong-variant counter and bounded replay/GATT watchdogs turn ambiguity into no value rather than a guess. Tests: `SibionicsCGMManagerTests`, `SibionicsConnectionSessionTests`, `SibionicsResetPolicyTests`. | None. |
-| Honest labelling | Pass | `README.md` states unofficial, no affiliation or endorsement, no accuracy claim, prerelease and no hardware row; the UI marks every variant experimental and requires explicit confirmation (`SibionicsKitUI/SibionicsSettingsViewModel.swift:289-307`); no screen imitates the official app's identity to the user. | None; the `Not run` matrix is the honest limit. |
+| Honest labelling | Pass | `README.md` states unofficial, no affiliation or endorsement, no accuracy claim, prerelease and no hardware row; the UI marks every variant experimental and refuses to pair without explicit confirmation (`SibionicsKitUI/SibionicsSettingsViewModel.swift:303-307`); no screen imitates the official app's identity to the user. | None; the `Not run` matrix is the honest limit. |
 | Open and non-commercial | Pass | MIT (`LICENSE`), full source, and no telemetry, analytics, advertising or payment code; `NOTICE` records the provenance and the written grant. | None. |
 | Vendor as hostage, not enemy | Pass | Copy is neutral: the reset is described as the maintenance reset the vendor app performs, and wear past the official lifetime is called unsupported rather than attacked (`SibionicsKitUI/SibionicsSettingsView.swift:232`). No security finding has surfaced from this work, so there is nothing to disclose; if one appears, it goes to the vendor before publication. | No security contact exists yet. Publish one before a public release so a future finding has a route; this is a documentation gap, not a finding. |
 

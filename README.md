@@ -10,7 +10,7 @@ number you have reason to doubt.
 
 **Release status: prerelease — no hardware validation yet.** The simulator suite passes, but
 no row of the [hardware validation matrix](docs/hardware-validation.md) has been run on a real
-sensor. Every variant reports `isHardwareVerified == false` and stays experimental.
+sensor. No sensor model is marked hardware-verified, so every variant stays experimental.
 
 ## Supported sensors
 
@@ -22,10 +22,12 @@ sensor. Every variant reports `isHardwareVerified == false` and stays experiment
 | SiBionics 2 | Requires the 14-character probe code from the QR label | Experimental — not yet tested on hardware |
 | GS3 | GS3 sensor family | Experimental — not yet tested on hardware |
 
-A variant without a passed hardware row stays labelled experimental and requires explicit
-confirmation during setup. Wear beyond the official sensor lifetime is never advertised or
-supported. The matrix and the procedure for filling it in are in
-[docs/hardware-validation.md](docs/hardware-validation.md).
+A variant stays labelled experimental until its hardware row is complete and
+`SibionicsVariant.isHardwareVerified` is updated (the closure step is in the matrix); an
+experimental variant requires explicit confirmation during setup. Wear beyond the official
+sensor lifetime is not advertised: the screens show the official lifetime. The driver's
+session-validity window is longer than that, and the exact per-variant values are recorded in
+[docs/hardware-validation.md](docs/hardware-validation.md) rather than here.
 
 ## No user calibration
 
@@ -46,8 +48,9 @@ rather than guessing.
 The previous driver could apply fingerstick calibration points. Those points are not migrated,
 because the kit has no calibration engine to apply them with. The dropped points are announced
 once, with the first published reading, so the sensor is not changed without the user being
-told. Acknowledging the notice dismisses it for that sensor; the sensor's own history is
-replayed so readings continue without a gap.
+told. Acknowledging the notice dismisses it for the current session; the sensor's own history
+is replayed so readings continue without a gap. A maintenance reset starts a new session, so
+the notice appears once more after it.
 
 ## Requirements
 
@@ -81,7 +84,8 @@ The sources come from two tiers, licensed on different grounds:
   source file, SHA-256 and translator version, and the protocol layer stands on its own if the
   pipeline ever has to be removed or replaced. Shipping it is a deliberate, documented risk.
 
-The written grant, its date and the files it covers are recorded in [NOTICE](NOTICE).
+The written grant is held by the repository owner; its date and the categories of files it
+covers are recorded in [NOTICE](NOTICE).
 
 ## Development
 

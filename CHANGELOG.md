@@ -36,7 +36,8 @@ prerelease for review and simulator use only.
   values come from the sensor's factory pipeline.
 - Warm-up is 120 minutes and applies to every variant.
 - Official lifetimes are 14 days for GS1 EU, Hematonix, GS1 CN and GS3, and 22 days for
-  SiBionics 2. Wear beyond the official lifetime is never advertised or supported.
+  SiBionics 2. Nothing advertises wear beyond them; the matrix records how long the driver
+  treats a session as valid.
 - The Loop plugin has been load-tested in the simulator only. A real host load on a device
   is still required.
 
