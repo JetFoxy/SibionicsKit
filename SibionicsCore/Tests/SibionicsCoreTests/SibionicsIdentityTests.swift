@@ -125,6 +125,33 @@ final class SibionicsIdentityTests: XCTestCase {
         XCTAssertEqual(identity?.shortCode, "7010N9NY")
     }
 
+    func testRejectsForeignLabelWithShortBatch() {
+        // A foreign GS1 label whose AI (10) lot is 7 characters cannot match the Sibionics
+        // shape. It must be rejected as a label, not mined for AI (21) as a manual serial.
+        let foreign = "\u{1D}0100012345600012\u{1D}10ABC1234\u{1D}21SERIAL123456"
+        XCTAssertNil(SibionicsQR.parse(foreign))
+        XCTAssertNil(SibionicsQR.identity(raw: foreign, variant: .eu, bleName: ""))
+
+        // The same label with the separators stripped, and under a `]d2` symbology prefix
+        // whose payload still opens with FNC1: both reach the header gate.
+        for raw in [foreign.replacingOccurrences(of: Fixture.separators, with: ""), "]d2" + foreign.lowercased()] {
+            XCTAssertNil(SibionicsQR.parse(raw))
+            XCTAssertNil(SibionicsQR.identity(raw: raw, variant: .eu, bleName: ""))
+        }
+    }
+
+    func testRejectsGTINOnlyLabel() {
+        // No AI (21) at all: the cleaned payload still opens with AI (01), so it is a label,
+        // and the GTIN must never be adopted as the serial by the legacy parser.
+        let label = "(01)06972831641476(10)LT4TEST0001"
+        XCTAssertNil(SibionicsQR.parse(label))
+        XCTAssertNil(SibionicsQR.identity(raw: label, variant: .eu, bleName: ""))
+
+        let framed = "\u{1D}01\(Fixture.gtin)10\(Fixture.batch)\u{1D}"
+        XCTAssertNil(SibionicsQR.parse(framed))
+        XCTAssertNil(SibionicsQR.identity(raw: framed, variant: .eu, bleName: ""))
+    }
+
     func testLegacyPlainSerialSegmentIsAccepted() {
         let plain = "TEST0000000001"
         let parsed = SibionicsQR.parse(plain)

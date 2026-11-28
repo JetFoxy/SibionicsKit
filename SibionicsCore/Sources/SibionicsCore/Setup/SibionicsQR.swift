@@ -89,7 +89,12 @@ public enum SibionicsQR {
         let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
         guard let match = regex.firstMatch(in: cleaned, options: [], range: range),
               match.range == range
-        else { return .notGS1 }
+        else {
+            // A GS1 element string that starts with AI (01) is someone's label, not a
+            // hand-typed serial: if it is not a complete SiBionics sensor code it is
+            // rejected here instead of being mined for an AI (21) value.
+            return hasGS1Header(cleaned) ? .rejected : .notGS1
+        }
 
         func group(_ index: Int) -> String? {
             guard match.range(at: index).location != NSNotFound,
@@ -107,6 +112,15 @@ public enum SibionicsQR {
             serial: serial,
             probeCode: serial.count == 14 ? serial : nil
         )
+    }
+
+    private static func hasGS1Header(_ cleaned: String) -> Bool {
+        var characters = Array(cleaned)
+        if characters.first == "\u{1D}" {
+            characters.removeFirst()
+        }
+        guard characters.count >= 16, characters[0] == "0", characters[1] == "1" else { return false }
+        return characters[2..<16].allSatisfy { ("0"..."9").contains($0) }
     }
 
     private static func isValidGTIN(_ gtin: String) -> Bool {
