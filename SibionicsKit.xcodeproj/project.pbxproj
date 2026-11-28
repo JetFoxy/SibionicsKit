@@ -59,13 +59,17 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		3684C154DB965276DD4FE0C0 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		5A7FF9DE9DCBF252291D9E1D /* LoopKitUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = LoopKitUI.framework; sourceTree = "<group>"; };
 		666F2BDFD726DCAD3558E1F3 /* SibionicsKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SibionicsKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		72085026253405A8ED3FC4E0 /* LoopKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = LoopKit.framework; sourceTree = "<group>"; };
 		83165809357B02BD558E8DB3 /* SibionicsKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SibionicsKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		950EF59294D56BECCFB2E3C9 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		D75F4C5CDF8CCDDBF87B73C1 /* SibionicsCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SibionicsCore; path = SibionicsCore; sourceTree = SOURCE_ROOT; };
+		DCC70ABAB8F11D0AD9773C8D /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		DF074793D6146F7082720DE9 /* SibionicsKitTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SibionicsKitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E6CD752369FE017395551C69 /* SibionicsKitPlugin.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SibionicsKitPlugin.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		F0CEEB281A5DB467258C2F54 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,6 +117,7 @@
 		611687EA5D22B0530BD5CE75 /* SibionicsKit */ = {
 			isa = PBXGroup;
 			children = (
+				DCC70ABAB8F11D0AD9773C8D /* .gitkeep */,
 			);
 			path = SibionicsKit;
 			sourceTree = "<group>";
@@ -128,6 +133,7 @@
 		7D1A71492FE1341450AE8C90 /* SibionicsKitUI */ = {
 			isa = PBXGroup;
 			children = (
+				F0CEEB281A5DB467258C2F54 /* .gitkeep */,
 			);
 			path = SibionicsKitUI;
 			sourceTree = "<group>";
@@ -135,6 +141,7 @@
 		81B5D3DD6915E13E2A967F44 /* SibionicsKitPlugin */ = {
 			isa = PBXGroup;
 			children = (
+				950EF59294D56BECCFB2E3C9 /* .gitkeep */,
 			);
 			path = SibionicsKitPlugin;
 			sourceTree = "<group>";
@@ -155,6 +162,7 @@
 		A5EE914BBE6FDAE23C14E1D1 /* SibionicsKitTests */ = {
 			isa = PBXGroup;
 			children = (
+				3684C154DB965276DD4FE0C0 /* .gitkeep */,
 			);
 			path = SibionicsKitTests;
 			sourceTree = "<group>";

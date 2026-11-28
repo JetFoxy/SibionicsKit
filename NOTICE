@@ -28,7 +28,7 @@ expression, and the grant below covers it.
 `SibionicsCore/Sources/SibionicsCore/Pipeline/Vendor/` holds a recovered translation of the
 sensor's conversion pipeline (`SibionicsExactV115GCore.kt`, `SibionicsExactV115GClip.kt` and
 `v116a/SibionicsExactV116A.kt`). It was produced from the official binary, not from the
-author's source code: `tools/sibionics-probe-oracle.py` runs the vendor's ARM64
+author's source code: an offline oracle runs the vendor's ARM64
 `connect_decode()` under Unicorn, and the Kotlin in JugglucoNG is the recovered result. No
 author's consent can license the vendor's algorithm.
 
@@ -39,7 +39,7 @@ or replaced. Shipping the pipeline is a deliberate, documented risk rather than 
 
 ## Permission
 
-Grant: <pending — see docs/superpowers/specs/2026-11-28-sibionicskit-design.md>
+Grant: <pending — to be recorded in this NOTICE with its date and file list>
 
 The written grant, once recorded here with a date, covers the iGlucco Swift files, the
 JugglucoNG SiBionics Kotlin files, the generated conversion cores and the test fixtures, and
