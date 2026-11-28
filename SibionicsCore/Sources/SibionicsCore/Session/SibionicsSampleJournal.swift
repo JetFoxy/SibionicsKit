@@ -33,10 +33,13 @@ import Foundation
 /// `MAGIC 0x534A5231`, `VERSION 1`, a 36-byte payload carrying an `Int32`
 /// variant ID, and a trailing CRC - 40 bytes per record - into
 /// `source-samples-v1.bin`; its files are neither readable here nor written by
-/// this journal, and nothing should assume the two are interchangeable. A file
-/// whose header is absent, short or different is treated as foreign: it exposes
-/// no samples, refuses appends, and its bytes are left untouched - it is never
-/// truncated to zero. Only an explicit ``clear()`` discards it.
+/// this journal, and nothing should assume the two are interchangeable. A
+/// zero-length file is ours - an interrupted first write or a just-created file
+/// with no header yet - and is adopted: the first append writes the header and
+/// then the record. Any other file whose header is missing, short or different
+/// is treated as foreign: it exposes no samples, refuses appends, and its bytes
+/// are left untouched - it is never truncated to zero. Only an explicit
+/// ``clear()`` discards it.
 ///
 /// ## Torn tails
 ///
@@ -232,6 +235,16 @@ public final class SibionicsSampleJournal {
             return
         }
         defer { try? handle.close() }
+
+        // A zero-length file is ours: it is what an interrupted first write or
+        // `FileManager.createFile` leaves behind. Adopt it with no header yet;
+        // the next append writes the header and then the record.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard let fileSize = (attributes?[.size] as? NSNumber)?.uint64Value else {
+            writable = false
+            return
+        }
+        guard fileSize > 0 else { return }
 
         let header: Data
         do {

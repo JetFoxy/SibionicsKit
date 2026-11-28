@@ -188,6 +188,28 @@ final class SibionicsSampleJournalTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: makeURL("short-header.bin")), shortHeader)
     }
 
+    func testZeroByteFileIsAdoptedAndHeaderWrittenOnFirstAppend() throws {
+        // An interrupted first write, or FileManager.createFile before the
+        // header lands, leaves an empty file. It must not be foreign, or the
+        // sensor would stop recording until the user re-pairs.
+        try Data().write(to: journalURL)
+        XCTAssertEqual(try fileSize(journalURL), 0)
+
+        let journal = SibionicsSampleJournal(url: journalURL)
+        XCTAssertTrue(journal.samples.isEmpty)
+        XCTAssertFalse(journal.hasContiguousBeginning())
+        XCTAssertTrue(journal.append(sample(1)))
+
+        let bytes = [UInt8](try Data(contentsOf: journalURL))
+        XCTAssertEqual(Array(bytes.prefix(Self.header.count)), Self.header)
+        XCTAssertEqual(bytes.count, Self.header.count + Self.recordSize)
+
+        let reopened = SibionicsSampleJournal(url: journalURL)
+        XCTAssertEqual(reopened.samples.map(\.index), [1])
+        XCTAssertTrue(reopened.append(sample(2)))
+        XCTAssertEqual(SibionicsSampleJournal(url: journalURL).samples.map(\.index), [1, 2])
+    }
+
     func testHeaderIsWrittenOnceAndSurvivesReopen() throws {
         let journal = SibionicsSampleJournal(url: journalURL)
         XCTAssertTrue(journal.append(sample(1)))
