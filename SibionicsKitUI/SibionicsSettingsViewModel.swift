@@ -229,12 +229,13 @@ public final class SibionicsSettingsViewModel: ObservableObject {
 
     /// Accept a typed or pasted code when the camera cannot be used.
     ///
-    /// The full GS1 string is handled exactly like a scanned one. The label also
-    /// prints the serial on its own, so a bare serial is accepted too; it goes
-    /// through ``SibionicsQR/identity(fromSerial:variant:)``, which derives the
-    /// same display window and short code a scan of the same label derives, so the
-    /// paired sensor has the same identity, journal file, restore identifier and
-    /// sensitivity either way. Pairing therefore never depends on the camera.
+    /// The full GS1 string is handled exactly like a scanned one, and so is the
+    /// one serial shape whose identity a scan derives from the serial alone (a
+    /// 16-character P-form SIBIONICS2 calibration serial). Any other bare serial
+    /// is refused with a scan prompt: a GS1 label's window is assembled from the
+    /// whole element string, so guessing it from the serial would pair the sensor
+    /// with a different short code and sensitivity. Pasting the full code still
+    /// works, so pairing never depends on the camera.
     @discardableResult
     public func submitManualEntry(_ raw: String) -> Bool {
         intake(raw, allowPlainSerial: true)
@@ -260,8 +261,30 @@ public final class SibionicsSettingsViewModel: ObservableObject {
             return true
         }
 
+        if allowPlainSerial, Self.looksLikeSerial(raw) {
+            // A serial that the label's scan would turn into a different window
+            // must never be paired silently. Ask for the label instead.
+            errorMessage = SibionicsUILocalized.string(
+                "onboarding.error.scanLabelInstead",
+                fallback: "A typed serial cannot reproduce the sensor code printed on the label, so it could pair the sensor with the wrong sensitivity. Scan the label, or paste the full code from it."
+            )
+            return false
+        }
+
         errorMessage = Self.rejectedQRMessage(for: raw)
         return false
+    }
+
+    /// Whether the text has the shape of a bare label serial, which is what the
+    /// scanner's code path derives its identity from. Used only to choose the
+    /// right rejection message.
+    private static func looksLikeSerial(_ raw: String) -> Bool {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (10...20).contains(value.count)
+            && value.allSatisfy { $0.isLetter || $0.isNumber }
+            && value.contains(where: \.isLetter)
+            && value.contains(where: \.isNumber)
+            && !value.hasPrefix("01")
     }
 
     private func accept(_ identity: SibionicsIdentity) {

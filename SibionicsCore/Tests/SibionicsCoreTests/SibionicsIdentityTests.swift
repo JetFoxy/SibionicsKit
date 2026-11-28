@@ -152,62 +152,108 @@ final class SibionicsIdentityTests: XCTestCase {
         XCTAssertNil(SibionicsQR.identity(raw: framed, variant: .eu, bleName: ""))
     }
 
-    /// A typed bare serial must produce the identity a scan of the same label
-    /// produces. The serial is not the identity: the label's window and short code
-    /// are, and the short code carries the sensitivity token.
-    func testTypedSerialMatchesScannedIdentity() {
-        let scannedQR = qr(serial: Fixture.pSerial)
+    /// The serial alone can only be turned into a scanned identity where the
+    /// scanner derives that identity from the serial alone. The test proves the
+    /// invariant, not a hoped-for one: whenever the typed path returns an
+    /// identity, it is the identity a scan of the same serial produces, for every
+    /// batch length and separator layout the label may have.
+    func testTypedSerialNeverDiffersFromTheScan() {
+        let serials = [
+            "ABCDEFGHIJ", "ABCDEFGHIJK", "ABCDEFGHIJKL", "ABCDEFGHIJKLM",
+            "ABCDEFGHIJKLMN", "ABCDEFGHIJKLMNO", "ABCDEFGHIJKLMNOP",
+            "P1234567890ABCD1", "P1234567890ABCD12", "P1234567890123456789",
+            "TEST0000000001",
+        ]
+        let batches = [
+            "B0000000", "B00000000", "B000000000", "B0000000000",
+            Fixture.batch, "B00000000000", "B000000000000", "B0000000000000",
+        ]
 
         for variant in SibionicsVariant.allCases {
-            let scanned = SibionicsQR.identity(raw: scannedQR, variant: variant, bleName: "")
-            let typed = SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: variant)
+            for serial in serials {
+                guard let typed = SibionicsQR.identity(fromSerial: serial, variant: variant)
+                else { continue }
+                for batch in batches {
+                    for separator in ["", Fixture.separators] {
+                        let raw = "\u{1D}01\(Fixture.gtin)112601011727010110\(batch)"
+                            + "\u{1D}21\(serial)\(separator)"
+                        let scanned = SibionicsQR.identity(raw: raw, variant: variant, bleName: "")
+                        XCTAssertEqual(typed.serial, scanned?.serial, "\(variant) \(serial) \(batch)")
+                        XCTAssertEqual(typed.shortCode, scanned?.shortCode, "\(variant) \(serial) \(batch)")
+                        XCTAssertEqual(
+                            SibionicsSensitivity.sensitivityFor(shortCode: typed.shortCode, variant: variant),
+                            SibionicsSensitivity.sensitivityFor(shortCode: scanned?.shortCode, variant: variant)
+                        )
+                    }
+                }
+            }
+        }
+    }
 
-            XCTAssertEqual(typed?.serial, scanned?.serial, "\(variant) display window")
-            XCTAssertEqual(typed?.shortCode, scanned?.shortCode, "\(variant) short code")
-            XCTAssertEqual(typed?.variant, variant)
-            XCTAssertEqual(typed?.batch, "")
-            XCTAssertNil(typed?.probeCode)
-            XCTAssertEqual(
-                SibionicsSensitivity.sensitivityFor(
-                    shortCode: typed?.shortCode,
-                    variant: variant
-                ),
-                SibionicsSensitivity.sensitivityFor(
-                    shortCode: scanned?.shortCode,
-                    variant: variant
-                ),
-                "\(variant) sensitivity"
+    /// A 16-character P-form SIBIONICS2 serial is the shortest serial whose window
+    /// the scanner derives from the serial itself, so it is the one typed shape
+    /// that round-trips. Its 16 characters are the calibration serial, not the
+    /// eleven-character window: the typed entry must return the window.
+    func testShortSerialRoundTripsThroughTypedEntry() {
+        let typed = SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .sibionics2)
+        let scanned = SibionicsQR.identity(
+            raw: qr(batch: Fixture.batch, serial: Fixture.pSerial),
+            variant: .sibionics2,
+            bleName: ""
+        )
+
+        XCTAssertEqual(typed?.serial, "4567890ABCD")
+        XCTAssertEqual(typed?.shortCode, "4567890A")
+        XCTAssertEqual(typed?.serial, scanned?.serial)
+        XCTAssertEqual(typed?.shortCode, scanned?.shortCode)
+        XCTAssertEqual(
+            SibionicsSensitivity.sensitivityFor(shortCode: typed?.shortCode, variant: .sibionics2),
+            SibionicsSensitivity.sensitivityFor(shortCode: scanned?.shortCode, variant: .sibionics2)
+        )
+    }
+
+    /// A GS1 label's window is assembled from the whole element string, so a bare
+    /// serial cannot reproduce it: every serial length changes the result for at
+    /// least one batch length, and for the long payloads it differs by a character
+    /// from the serial's own tail. The typed path must refuse rather than pair a
+    /// sensor at a different short code and sensitivity.
+    func testLongPayloadSerialIsRefusedWithScanHint() {
+        for variant in [SibionicsVariant.eu, .hematonix, .chinese, .gs3] {
+            XCTAssertNil(
+                SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: variant),
+                "\(variant) must ask for the label, not guess the window"
+            )
+            XCTAssertNil(
+                SibionicsQR.identity(fromSerial: "P1234567890ABCD12", variant: variant),
+                "a 17-character serial is not derivable either"
             )
         }
 
-        // The exact windows, so the equality above cannot hold by both sides
-        // taking the same wrong branch.
-        XCTAssertEqual(
-            SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .eu)?.serial,
-            "567890ABCD1"
-        )
-        XCTAssertEqual(
-            SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .eu)?.shortCode,
-            "567890AB"
-        )
-        XCTAssertEqual(
-            SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .sibionics2)?.serial,
-            "4567890ABCD"
-        )
+        // SIBIONICS2 outside the structured P-form is the generic payload window
+        // too, so it is refused as well.
+        XCTAssertNil(SibionicsQR.identity(fromSerial: "XPTTEST0000001", variant: .sibionics2))
+        XCTAssertNil(SibionicsQR.identity(fromSerial: "P225000000", variant: .sibionics2))
 
-        // The raw-payload path is what took the wrong branch: the serial itself
-        // became the display name and its first eight characters the short code.
-        XCTAssertEqual(
-            SibionicsQR.identity(raw: Fixture.pSerial, variant: .eu, bleName: "")?.shortCode,
-            "P1234567"
+        // The evidence for the refusal: with the canonical eleven-character batch
+        // the scan window and the serial's own tail happen to agree, and with a
+        // twelve-character batch they do not. A typed value cannot know which.
+        let twelveCharacterBatch = "B00000000000"
+        let canonical = SibionicsQR.identity(
+            raw: qr(serial: Fixture.pSerial),
+            variant: .eu,
+            bleName: ""
         )
-
-        // A value that cannot fill the window or has no letters/digits mix is not a
-        // label serial.
-        XCTAssertNil(SibionicsQR.identity(fromSerial: "P225000000", variant: .eu))
-        XCTAssertNil(SibionicsQR.identity(fromSerial: "1234567890123456", variant: .eu))
-        XCTAssertNil(SibionicsQR.identity(fromSerial: "LT4TEST0001", variant: .eu))
-        XCTAssertNil(SibionicsQR.identity(fromSerial: "", variant: .eu))
+        let longBatch = SibionicsQR.identity(
+            raw: qr(batch: twelveCharacterBatch, serial: Fixture.pSerial),
+            variant: .eu,
+            bleName: ""
+        )
+        XCTAssertEqual(canonical?.serial, "567890ABCD1")
+        XCTAssertNotEqual(
+            longBatch?.serial,
+            canonical?.serial,
+            "the same serial on another label layout is another identity"
+        )
     }
 
     func testLegacyPlainSerialSegmentIsAccepted() {

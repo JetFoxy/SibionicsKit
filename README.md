@@ -62,7 +62,8 @@ the notice appears once more after it.
   print of the same payload; a host without the key is terminated by iOS the moment the
   scanner opens, so the kit checks for it and shows an explanatory message instead. Adding the
   key is a host-app requirement, not something the kit can supply. Pairing never depends on
-  the camera: the serial or the full code can be typed on the scan screen.
+  the camera: the full code can be pasted on the scan screen, and the SiBionics 2 calibration
+  serial can be typed because the scan derives that identity from the serial alone.
 
 ## Provenance
 

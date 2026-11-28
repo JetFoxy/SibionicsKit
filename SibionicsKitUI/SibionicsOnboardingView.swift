@@ -266,7 +266,7 @@ struct SibionicsOnboardingView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(SibionicsUILocalized.string(
                 "onboarding.scanner.manualHint",
-                fallback: "Camera not working? Type the serial or paste the full code from the label."
+                fallback: "Camera not working? Paste the full code from the label, or type the SiBionics 2 serial."
             ))
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -275,7 +275,7 @@ struct SibionicsOnboardingView: View {
                 TextField(
                     SibionicsUILocalized.string(
                         "onboarding.scanner.manualPlaceholder",
-                        fallback: "Serial or full code"
+                        fallback: "Full code or SiBionics 2 serial"
                     ),
                     text: $manualEntry
                 )

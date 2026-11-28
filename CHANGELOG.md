@@ -18,8 +18,9 @@ prerelease for review and simulator use only.
   application identifier and registration key.
 - QR and label setup, including the 14-character probe code for SiBionics 2, with variant
   detection and explicit confirmation while a variant is experimental. The scanner accepts
-  the GS1 data matrix and a QR print of the same payload, and the serial or the full code can
-  be typed when the camera is unavailable.
+  the GS1 data matrix and a QR print of the same payload, and the full code can be pasted
+  when the camera is unavailable; a typed serial is accepted only for the SiBionics 2
+  calibration serial, whose identity the scan derives from the serial alone.
 - The recovered vendor conversion pipeline, in its own directory with its own NOTICE, behind a
   stock wrapper that follows the Kotlin five-sample correction cadence and persists a snapshot
   so a restart continues from the same state.

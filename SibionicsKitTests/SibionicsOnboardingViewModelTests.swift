@@ -224,25 +224,41 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.pair())
         XCTAssertNotNil(viewModel.manager)
 
-        // The label also prints the serial on its own, so a bare serial works and
-        // yields the identity a scan of the same label yields (the display window,
-        // not the raw serial).
         let serialEntry = makeViewModel(store: MemoryStore())
         serialEntry.selectVariant(.eu)
         serialEntry.beginScanning()
 
-        // A value that is not a label serial is still refused.
-        XCTAssertFalse(serialEntry.submitManualEntry("P225000000"))
-        XCTAssertFalse(serialEntry.submitManualEntry("1234567890123456"))
+        // A GS1 serial is refused with a scan prompt: its label window is
+        // assembled from the whole element string, so the kit cannot derive it
+        // from the serial without risking a different sensitivity.
+        XCTAssertFalse(serialEntry.submitManualEntry("P1234567890ABCD1"))
         XCTAssertEqual(serialEntry.step, .scanQR)
+        XCTAssertNil(serialEntry.identity)
+        XCTAssertEqual(
+            serialEntry.errorMessage,
+            SibionicsUILocalized.string(
+                "onboarding.error.scanLabelInstead",
+                fallback: "A typed serial cannot reproduce the sensor code printed on the label, so it could pair the sensor with the wrong sensitivity. Scan the label, or paste the full code from it."
+            )
+        )
 
-        XCTAssertTrue(serialEntry.submitManualEntry("  P1234567890ABCD1 \n"))
-        guard case let .review(bare) = serialEntry.step else {
-            return XCTFail("a typed serial must advance to identity review")
+        // The SIBIONICS2 calibration serial is the one shape a scan derives from
+        // the serial alone, so it still pairs without a camera.
+        let sibionics2Entry = makeViewModel(store: MemoryStore())
+        sibionics2Entry.selectVariant(.sibionics2)
+        sibionics2Entry.beginScanning()
+        XCTAssertTrue(sibionics2Entry.submitManualEntry("P1234567890ABCD1"))
+        guard case let .review(bare) = sibionics2Entry.step else {
+            return XCTFail("a typed SIBIONICS2 serial must advance to identity review")
         }
-        XCTAssertEqual(bare.serial, "567890ABCD1")
-        XCTAssertEqual(bare.shortCode, "567890AB")
-        XCTAssertEqual(bare.variant, .eu)
+        XCTAssertEqual(bare.serial, "4567890ABCD")
+        XCTAssertEqual(bare.shortCode, "4567890A")
+        XCTAssertEqual(bare.variant, .sibionics2)
+
+        sibionics2Entry.confirmExperimentalVariant()
+        XCTAssertTrue(sibionics2Entry.pair())
+        XCTAssertNotNil(sibionics2Entry.manager)
+        XCTAssertEqual(sibionics2Entry.manager?.currentState.identity.serial, "4567890ABCD")
     }
 
     // MARK: - Post-pair activity

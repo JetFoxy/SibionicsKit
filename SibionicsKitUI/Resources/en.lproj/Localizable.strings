@@ -90,6 +90,7 @@
 "onboarding.error.qrIncomplete" = "This SiBionics sensor code is incomplete or damaged. Scan the label again.";
 "onboarding.error.foreignGS1" = "This is a GS1 label, but not a SiBionics sensor code. Check that you scanned the sensor's own label.";
 "onboarding.error.notSensorCode" = "That code is not a SiBionics sensor code. Scan the data-matrix label on the sensor package.";
+"onboarding.error.scanLabelInstead" = "A typed serial cannot reproduce the sensor code printed on the label, so it could pair the sensor with the wrong sensitivity. Scan the label, or paste the full code from it.";
 "onboarding.error.experimentalConfirmation" = "This sensor model is experimental. Confirm that you understand the risk before pairing.";
 
 /* Onboarding: upgrade notice */
@@ -117,8 +118,8 @@
 /* Onboarding: QR scanner */
 "onboarding.scanner.instruction" = "Scan the GS1 data-matrix on the sensor package.";
 "onboarding.scanner.chooseAnother" = "Choose another model";
-"onboarding.scanner.manualHint" = "Camera not working? Type the serial or paste the full code from the label.";
-"onboarding.scanner.manualPlaceholder" = "Serial or full code";
+"onboarding.scanner.manualHint" = "Camera not working? Paste the full code from the label, or type the SiBionics 2 serial.";
+"onboarding.scanner.manualPlaceholder" = "Full code or SiBionics 2 serial";
 "onboarding.scanner.manualButton" = "Use code";
 "onboarding.camera.missingUsage" = "This app is missing the camera permission description it needs to scan. Add NSCameraUsageDescription to the app's Info.plist.";
 "onboarding.camera.declined" = "Camera access was declined. Grant it in Settings to scan the sensor label.";
