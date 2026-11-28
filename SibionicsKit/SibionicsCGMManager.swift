@@ -53,15 +53,17 @@ public struct SibionicsLifecycleProgress: DeviceLifecycleProgress, Equatable {
 /// published (R58). The replay ends only when the journal is contiguous from
 /// its first minute, every sample has been fed, and a page continues the series
 /// up to the live frontier. The frontier is an index, not a timestamp: the
-/// cursor the previous session left, or the newest index of a page that arrived
-/// while streaming, so a sensor whose clock lags the phone does not stall the
-/// transfer. Readings at or below the pipeline frontier are dropped before the
-/// pipeline sees them, so a re-delivered page - including the same minutes under
-/// a refined sync epoch - is never published twice. A page buys another 180 s
-/// only when the journal actually grows, and ``maximumReplayDuration`` caps the
-/// whole transfer on the monotonic clock. `isReplayingHistory` and
-/// `historyReplayProgress` are the public seams the UI uses to show progress
-/// instead of a reading.
+/// persisted live watermark, which is the highest index ever observed on an
+/// arriving page and never lowered by a history request, so a cursor wound back
+/// to a hole cannot open the gate early. A sensor whose clock lags the phone does
+/// not stall the transfer, and a replay started by a restart (whose wear begins
+/// again at index 1) uses the freshness window instead. Readings at or below the
+/// pipeline frontier are dropped before the pipeline sees them, so a re-delivered
+/// page - including the same minutes under a refined sync epoch - is never
+/// published twice. A page buys another 180 s only when the journal actually
+/// grows, and ``maximumReplayDuration`` caps the whole transfer on the monotonic
+/// clock. `isReplayingHistory` and `historyReplayProgress` are the public seams
+/// the UI uses to show progress instead of a reading.
 ///
 /// **Reset.** The SIBIONICS2 maintenance reset is off for a sensor this build
 /// has never driven: a fresh state starts with
@@ -167,13 +169,16 @@ public final class SibionicsCGMManager: CGMManager {
     /// replay is contiguous nothing may be published from the cold pipeline.
     private var pendingUpgradeReplay = false
 
-    /// The newest index known to be live.
-    ///
-    /// Seeded from the persisted cursor when a wear is resumed (the previous
-    /// session stopped there) and updated by every page that arrives while
-    /// streaming. It is what the replay must reach before publication resumes;
-    /// nil while a restarted wear has no such anchor.
-    private var liveFrontierIndex: Int?
+    /// The highest index seen on any arriving page, monotone for one wear and
+    /// persisted. It is never lowered by a history request, so it is where the
+    /// wear was last observed live; nil before the first page of a fresh or
+    /// restarted wear.
+    private var liveWatermarkIndex: Int?
+    /// The index the active replay must reach: ``liveWatermarkIndex`` as it stood
+    /// when the replay began. Captured so the replay's own pages cannot raise the
+    /// bar under itself, and nil when there was no watermark - the freshness
+    /// window is then the only bound.
+    private var replayFrontierIndex: Int?
     /// A reset was sent for the current policy decision. Prevents the same
     /// still-true decision from writing the packet again on every tick.
     private var resetInFlight = false
@@ -302,12 +307,11 @@ public final class SibionicsCGMManager: CGMManager {
         } else if let next = restoredState.lastIndex, next > 0 {
             self.pipelineFrontier = next - 1
         }
-        // The persisted cursor is the newest index the previous session knew to
-        // be live. It is the frontier an upgrade replay has to reach; a journal
-        // with no cursor has only the live page (or a restart) to anchor on.
-        if let next = restoredState.lastIndex, next > 0 {
-            self.liveFrontierIndex = next - 1
-        }
+        // The persisted cursor is where paging resumes, not where the wear was
+        // last seen: a replay may have wound it back to a hole. The live
+        // watermark is the monotone record of observed pages and is the only
+        // thing an upgrade replay may use as its frontier.
+        self.liveWatermarkIndex = restoredState.liveWatermarkIndex
         // A cursor with no journal is the upgrade path (or a container that lost
         // the journal). The saved pipeline state cannot cover those minutes, so
         // the first connection downloads the wear from its first minute.
@@ -859,17 +863,19 @@ public final class SibionicsCGMManager: CGMManager {
 
         // A page that proved a session restart starts a new sensor session: its
         // journal and pipeline describe the old one and cannot be reused. The
-        // old cursor is not an anchor for the new wear, so the frontier becomes
-        // unknown until the sensor's current record arrives.
+        // old watermark belongs to the previous wear, and the new wear starts at
+        // index 1, so there is no index anchor for its replay.
         if !wasRestoring, session.status == .restoringHistory {
-            liveFrontierIndex = nil
+            liveWatermarkIndex = nil
             beginHistoryReplay(clearJournal: true, reason: "restart")
             publishedIndices.removeAll()
             lastReplayError = nil
-        } else if pageIsLive, let newest = ordered.last?.index {
-            // The page arrived while streaming: its newest index is where the
-            // sensor is now, and the replay (if a gap starts below) must reach it.
-            liveFrontierIndex = max(liveFrontierIndex ?? newest, newest)
+        }
+        // Every page, including one the replay asked for, is evidence of where
+        // the wear has got to. A maximum can only make a later replay stricter;
+        // this replay's own frontier was captured when it began.
+        if let newest = ordered.last?.index {
+            liveWatermarkIndex = max(liveWatermarkIndex ?? newest, newest)
         }
         refineSessionStartFromReplay(ordered, now: now)
 
@@ -1118,6 +1124,11 @@ public final class SibionicsCGMManager: CGMManager {
     ///   - reason: a short log tag, never the serial.
     private func beginHistoryReplay(clearJournal: Bool, reason: String) {
         clearReplayState()
+        // The current replay may only end at a frontier that predates it: the
+        // pages it fetches must not raise their own bar. With no persisted
+        // watermark (fresh state, restarted wear) there is nothing to compare
+        // with and the freshness window bounds the transfer instead.
+        replayFrontierIndex = liveWatermarkIndex
         lastReplayError = nil
         if reason == "restart" {
             // A new session's warm-up must win over a pending migration
@@ -1186,6 +1197,7 @@ public final class SibionicsCGMManager: CGMManager {
         replayDeadline = nil
         replayStartedUptime = nil
         lastRequestedHistoryIndex = nil
+        replayFrontierIndex = nil
     }
 
     /// Whether a history transfer may keep the session restoring.
@@ -1305,6 +1317,11 @@ public final class SibionicsCGMManager: CGMManager {
             }
             if state.lastIndex != session.lastIndex {
                 state.lastIndex = session.lastIndex
+            }
+            // The fetch cursor above may be a hole the replay is paging through;
+            // the watermark is monotone and is what gates publication.
+            if state.liveWatermarkIndex != liveWatermarkIndex {
+                state.liveWatermarkIndex = liveWatermarkIndex
             }
             if let start = session.sessionStart {
                 if start != state.sessionStart {
@@ -1474,20 +1491,22 @@ public final class SibionicsCGMManager: CGMManager {
         date < pageNewest.addingTimeInterval(-SibionicsSessionPolicy.readingInterval)
     }
 
-    /// Whether a page has reached the index known to be live.
+    /// Whether a page has reached the index the wear was observed at.
     ///
     /// The frontier is an index, never a timestamp: a sensor whose clock runs
-    /// behind the phone still serves the minutes the wear has reached, and the
-    /// manager knows where that is from the cursor the previous session left or
-    /// from the page that arrived while streaming. A page far behind that index
-    /// is backlog however recent its event time.
+    /// behind the phone still serves the minutes the wear has reached. It is the
+    /// live watermark captured when the replay began - the highest index ever
+    /// observed on an arriving page, which a history request never lowers - so a
+    /// fetch cursor wound back to a hole cannot open the gate early, and the
+    /// replay's own pages cannot raise the bar under themselves. A page far below
+    /// it is backlog however recent its event time.
     ///
-    /// A replay started by a restart has no frontier: the new wear's indices
+    /// A replay started by a restart has no watermark: the new wear's indices
     /// begin at 1 and the wire carries no "this is the current record" marker for
     /// a first page that is already hours old. Only there does the old freshness
     /// window remain, so that an un-replayed wear cannot publish.
     private func reachesLiveFrontier(_ readings: [SibionicsReading], now: Date) -> Bool {
-        if let frontier = liveFrontierIndex {
+        if let frontier = replayFrontierIndex {
             return readings.contains { $0.index >= frontier }
         }
         return readings.contains { Self.isFresh($0.eventTime, now: now) }

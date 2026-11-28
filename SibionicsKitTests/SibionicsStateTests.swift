@@ -249,7 +249,8 @@ final class SibionicsStateTests: XCTestCase {
         )
 
         XCTAssertEqual(decoded.schemaVersion, SibionicsState.currentSchemaVersion)
-        XCTAssertEqual(SibionicsState.currentSchemaVersion, 2)
+        XCTAssertEqual(SibionicsState.currentSchemaVersion, 3)
+        XCTAssertNil(decoded.liveWatermarkIndex, "a state written before the watermark has none")
         XCTAssertEqual(decoded.identity, state.identity)
         XCTAssertEqual(decoded.variant, state.identity.variant)
         XCTAssertEqual(decoded.journalFile, SibionicsState.journalFile(forSerial: serial))
@@ -265,6 +266,23 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(decoded.lastIndex, state.lastIndex)
         XCTAssertEqual(decoded.lastGlucoseMgdl, state.lastGlucoseMgdl)
         XCTAssertEqual(decoded.pipeline, state.pipeline)
+    }
+
+    /// The live watermark is the only monotone record of where the wear was
+    /// observed; it must survive a relaunch even though the fetch cursor next to
+    /// it may have been wound back by a replay.
+    func testLiveWatermarkSurvivesRoundTrip() throws {
+        var state = makeState()
+        state.lastIndex = 4
+        state.liveWatermarkIndex = 1234
+
+        let decoded = try XCTUnwrap(
+            SibionicsStateDecoder.decode(state.rawState)
+        )
+
+        XCTAssertEqual(decoded.lastIndex, 4)
+        XCTAssertEqual(decoded.liveWatermarkIndex, 1234)
+        XCTAssertEqual(decoded, state)
     }
 
     /// A state written by a later release must not be decoded into this

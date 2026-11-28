@@ -26,12 +26,14 @@ public struct SibionicsState: Codable, Equatable {
     /// version 1 without migrating them, so a stored `22` under version 1 (or no
     /// version) cannot be told apart from an explicit round-1 choice. Because
     /// that build is an unreleased prerelease and the reset is irreversible, such
-    /// a value decodes as disabled and the user can turn it back on. Every field
-    /// added after the first release is optional in the decoder and defaults
-    /// here, so a versionless state still decodes. A version this build does not
-    /// know is rejected as a whole instead of being decoded into a shape this
-    /// build would then overwrite.
-    public static let currentSchemaVersion = 2
+    /// a value decodes as disabled and the user can turn it back on. Version 3
+    /// adds ``liveWatermarkIndex``, which is optional, so a version-2 state
+    /// decodes with no watermark and falls back to the old freshness rule. Every
+    /// field added after the first release is optional in the decoder and
+    /// defaults here, so a versionless state still decodes. A version this build
+    /// does not know is rejected as a whole instead of being decoded into a shape
+    /// this build would then overwrite.
+    public static let currentSchemaVersion = 3
 
     public var schemaVersion: Int
     public var identity: SibionicsIdentity
@@ -44,7 +46,16 @@ public struct SibionicsState: Codable, Equatable {
     /// placeholder the old driver had to guess at pairing. Consumers must not
     /// derive a reset deadline or lifetime progress from an unverified start.
     public var sessionStartVerified: Bool
+    /// The next index to request for paging. A replay lowers this while it
+    /// fetches a hole, so it is **not** a publication anchor: use
+    /// ``liveWatermarkIndex`` for that.
     public var lastIndex: Int?
+    /// The highest sensor index ever seen on an arriving page, monotone for one
+    /// wear. It is never lowered by a history request, so it says where the wear
+    /// was last observed live even when ``lastIndex`` has been wound back to page
+    /// through a gap. The replay gate compares against it; nil means no page has
+    /// been observed yet (a fresh pairing, or a restarted wear).
+    public var liveWatermarkIndex: Int?
     /// Only meaningful together with ``lastReadingAt``.
     public var lastGlucoseMgdl: Float?
     /// When ``lastGlucoseMgdl`` was observed. A glucose value without a date is
@@ -99,6 +110,7 @@ public struct SibionicsState: Codable, Equatable {
         sessionStart: Date? = nil,
         sessionStartVerified: Bool = false,
         lastIndex: Int? = nil,
+        liveWatermarkIndex: Int? = nil,
         lastGlucoseMgdl: Float? = nil,
         lastReadingAt: Date? = nil,
         journalFile: String? = nil,
@@ -120,6 +132,7 @@ public struct SibionicsState: Codable, Equatable {
         self.sessionStart = sessionStart
         self.sessionStartVerified = sessionStartVerified
         self.lastIndex = lastIndex
+        self.liveWatermarkIndex = liveWatermarkIndex
         if let lastReadingAt, let lastGlucoseMgdl {
             self.lastReadingAt = lastReadingAt
             self.lastGlucoseMgdl = lastGlucoseMgdl
@@ -151,6 +164,7 @@ public struct SibionicsState: Codable, Equatable {
         case sessionStart
         case sessionStartVerified
         case lastIndex
+        case liveWatermarkIndex
         case lastGlucoseMgdl
         case lastReadingAt
         case journalFile
@@ -227,6 +241,10 @@ public struct SibionicsState: Codable, Equatable {
             forKey: .sessionStartVerified
         ) ?? false
         self.lastIndex = try container.decodeIfPresent(Int.self, forKey: .lastIndex)
+        self.liveWatermarkIndex = try container.decodeIfPresent(
+            Int.self,
+            forKey: .liveWatermarkIndex
+        )
         let glucose = try container.decodeIfPresent(Float.self, forKey: .lastGlucoseMgdl)
         let readingAt = try container.decodeIfPresent(Date.self, forKey: .lastReadingAt)
         if let glucose, let readingAt {

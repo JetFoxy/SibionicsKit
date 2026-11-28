@@ -132,6 +132,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         start: Date? = nil,
         startVerified: Bool = false,
         lastIndex: Int? = nil,
+        liveWatermarkIndex: Int? = nil,
         lastGlucose: Float? = nil,
         lastReadingAt: Date? = nil,
         autoResetDays: Int? = nil,
@@ -144,6 +145,7 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             sessionStart: start,
             sessionStartVerified: startVerified,
             lastIndex: lastIndex,
+            liveWatermarkIndex: liveWatermarkIndex,
             lastGlucoseMgdl: lastGlucose,
             lastReadingAt: lastReadingAt,
             autoResetDays: autoResetDays
@@ -853,7 +855,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             start: start,
             startVerified: true,
-            lastIndex: 180
+            lastIndex: 180,
+            liveWatermarkIndex: 180
         )
         driveToStreaming(transport)
 
@@ -897,7 +900,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             sensitivity: 1.44,
             sessionStart: start,
             sessionStartVerified: true,
-            lastIndex: 180
+            lastIndex: 180,
+            liveWatermarkIndex: 180
         )
         state.migratedFromLegacy = true
 
@@ -956,7 +960,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             sensitivity: 1.44,
             sessionStart: sensorStart,
             sessionStartVerified: true,
-            lastIndex: 180
+            lastIndex: 180,
+            liveWatermarkIndex: 180
         )
         state.migratedFromLegacy = true
 
@@ -989,7 +994,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             sensitivity: 1.44,
             sessionStart: freshStart,
             sessionStartVerified: true,
-            lastIndex: 180
+            lastIndex: 180,
+            liveWatermarkIndex: 180
         )
         state.migratedFromLegacy = true
 
@@ -1010,6 +1016,79 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             manager.isReplayingHistory,
             "a fresh timestamp must not stand in for the live index"
         )
+    }
+
+    /// A stale fetch cursor is not an anchor: a previous session paged through a
+    /// hole and left `lastIndex` at 20 while the wear had been observed at 180.
+    /// A page reaching the cursor must not open the gate.
+    func testStaleCursorDoesNotCompleteReplayEarly() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 20,
+            liveWatermarkIndex: 180
+        )
+        driveToStreaming(transport)
+        XCTAssertTrue(manager.isReplayingHistory)
+        XCTAssertEqual(manager.currentState.liveWatermarkIndex, 180)
+
+        emitPages(transport, from: 1, through: 20, pageSize: 5, sessionStart: start)
+
+        XCTAssertTrue(
+            manager.isReplayingHistory,
+            "the stale cursor must not stand in for where the wear was observed"
+        )
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertEqual(manager.currentState.liveWatermarkIndex, 180)
+
+        // Reaching the watermark is what opens it.
+        emitPages(transport, from: 21, through: 180, pageSize: 20, sessionStart: start)
+        XCTAssertFalse(manager.isReplayingHistory)
+    }
+
+    /// A kill during a replay persists a fetch cursor inside the hole it was
+    /// paging through. The relaunch must use the persisted live watermark, not
+    /// that cursor, or the first backlog page opens a partly fed pipeline.
+    func testKilledMidReplayLowCursorDoesNotOpenGate() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            lastIndex: 180,
+            liveWatermarkIndex: 180
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        driveToStreaming(transport)
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+
+        let killed = manager.currentState
+        XCTAssertEqual(killed.liveWatermarkIndex, 180)
+        XCTAssertLessThan(
+            killed.lastIndex ?? 0,
+            180,
+            "the replay winds the fetch cursor back to what it has fed"
+        )
+
+        // Relaunch with the killed state and an empty journal, as after a kill.
+        let (relaunched, relaunchedTransport) = makeManager(state: killed, clock: clock)
+        XCTAssertTrue(relaunched.needsUpgradeReplay)
+        driveToStreaming(relaunchedTransport)
+        XCTAssertTrue(relaunched.isReplayingHistory)
+
+        // The second page is a contiguous continuation past the low cursor. It
+        // must not open the gate: the wear was observed at 180.
+        emitPages(relaunchedTransport, from: 1, through: 10, sessionStart: start)
+        XCTAssertTrue(relaunched.isReplayingHistory)
+        XCTAssertEqual(fetch(relaunched).count, 0)
     }
 
     @MainActor
@@ -1064,7 +1143,8 @@ final class SibionicsHistoryReplayTests: XCTestCase {
             clock: clock,
             start: start,
             startVerified: true,
-            lastIndex: 180
+            lastIndex: 180,
+            liveWatermarkIndex: 180
         )
         driveToStreaming(transport)
 
