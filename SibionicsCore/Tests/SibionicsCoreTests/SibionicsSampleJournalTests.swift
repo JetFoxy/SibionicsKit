@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if canImport(Darwin)
+import Darwin
+#endif
 @testable import SibionicsCore
 
 /// The journal is the vendor pipeline's input file: contiguous ascending
@@ -7,6 +10,9 @@ import XCTest
 /// the model is never fed a gap. Every test gets its own temporary directory and
 /// its own file; nothing here names a sensor.
 final class SibionicsSampleJournalTests: XCTestCase {
+    private static let header: [UInt8] = [0x53, 0x42, 0x52, 0x4A, 0x01]  // "SBRJ", v1
+    private static let recordSize = 29
+
     private var directory: URL!
     private var journalURL: URL!
 
@@ -82,7 +88,7 @@ final class SibionicsSampleJournalTests: XCTestCase {
         }
 
         XCTAssertEqual(journal.samples, samples)
-        XCTAssertEqual(try fileSize(journalURL), samples.count * 29)
+        XCTAssertEqual(try fileSize(journalURL), Self.header.count + samples.count * Self.recordSize)
 
         let reloaded = SibionicsSampleJournal(url: journalURL)
         XCTAssertEqual(reloaded.samples, samples)
@@ -98,7 +104,7 @@ final class SibionicsSampleJournalTests: XCTestCase {
         let sameIndex = sample(4, timestampMs: 1_700_000_300_000, raw: 9.0)
         XCTAssertFalse(journal.append(sameIndex))
         XCTAssertEqual(journal.samples, [first])
-        XCTAssertEqual(try? fileSize(journalURL), 29)
+        XCTAssertEqual(try? fileSize(journalURL), Self.header.count + Self.recordSize)
     }
 
     func testDuplicateIndexDoesNotRewriteEarlierRecord() throws {
@@ -153,6 +159,55 @@ final class SibionicsSampleJournalTests: XCTestCase {
         XCTAssertEqual(journal.samples.map(\.index), [6])
     }
 
+    // MARK: - Header and foreign files
+
+    func testForeignFileIsNotTruncated() throws {
+        let foreign = Data((0..<40).map { UInt8($0) })
+        try foreign.write(to: journalURL)
+
+        let journal = SibionicsSampleJournal(url: journalURL)
+        XCTAssertTrue(journal.samples.isEmpty)
+        XCTAssertFalse(journal.append(sample(1)))
+        XCTAssertFalse(journal.hasContiguousBeginning())
+        XCTAssertEqual(try Data(contentsOf: journalURL), foreign)
+
+        // Our magic with a different version is equally foreign.
+        let wrongVersion = Data([0x53, 0x42, 0x52, 0x4A, 0x02, 0x00, 0x01])
+        try wrongVersion.write(to: makeURL("wrong-version.bin"))
+        let versioned = SibionicsSampleJournal(url: makeURL("wrong-version.bin"))
+        XCTAssertTrue(versioned.samples.isEmpty)
+        XCTAssertFalse(versioned.append(sample(1)))
+        XCTAssertEqual(try Data(contentsOf: makeURL("wrong-version.bin")), wrongVersion)
+
+        // A file shorter than the header is foreign too.
+        let shortHeader = Data([0x53, 0x42, 0x52])
+        try shortHeader.write(to: makeURL("short-header.bin"))
+        let short = SibionicsSampleJournal(url: makeURL("short-header.bin"))
+        XCTAssertTrue(short.samples.isEmpty)
+        XCTAssertFalse(short.append(sample(1)))
+        XCTAssertEqual(try Data(contentsOf: makeURL("short-header.bin")), shortHeader)
+    }
+
+    func testHeaderIsWrittenOnceAndSurvivesReopen() throws {
+        let journal = SibionicsSampleJournal(url: journalURL)
+        XCTAssertTrue(journal.append(sample(1)))
+        XCTAssertTrue(journal.append(sample(2)))
+
+        let firstBytes = [UInt8](try Data(contentsOf: journalURL))
+        XCTAssertEqual(Array(firstBytes.prefix(Self.header.count)), Self.header)
+        XCTAssertEqual(firstBytes.count, Self.header.count + 2 * Self.recordSize)
+
+        let reopened = SibionicsSampleJournal(url: journalURL)
+        XCTAssertEqual(reopened.samples.map(\.index), [1, 2])
+        XCTAssertTrue(reopened.append(sample(3)))
+
+        let bytes = [UInt8](try Data(contentsOf: journalURL))
+        XCTAssertEqual(Array(bytes.prefix(Self.header.count)), Self.header)
+        // Header + exactly three records: no second header was inserted.
+        XCTAssertEqual(bytes.count, Self.header.count + 3 * Self.recordSize)
+        XCTAssertEqual(SibionicsSampleJournal(url: journalURL).samples.map(\.index), [1, 2, 3])
+    }
+
     // MARK: - Torn and corrupt tails
 
     func testTruncatedFileIsRecovered() throws {
@@ -162,11 +217,11 @@ final class SibionicsSampleJournalTests: XCTestCase {
 
         // Half a record: an index and a timestamp, no floats, no CRC.
         try appendBytes([0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x01, 0x8B, 0xCF, 0xE5, 0x68, 0x7B, 0x40, 0xB0], to: journalURL)
-        XCTAssertEqual(try fileSize(journalURL), 3 * 29 + 14)
+        XCTAssertEqual(try fileSize(journalURL), Self.header.count + 3 * Self.recordSize + 14)
 
         let reopened = SibionicsSampleJournal(url: journalURL)
         XCTAssertEqual(reopened.samples, samples)
-        XCTAssertEqual(try fileSize(journalURL), 3 * 29)
+        XCTAssertEqual(try fileSize(journalURL), Self.header.count + 3 * Self.recordSize)
 
         // The repaired file must accept new appends at its real end.
         XCTAssertTrue(reopened.append(sample(4)))
@@ -184,7 +239,7 @@ final class SibionicsSampleJournalTests: XCTestCase {
 
         let reopened = SibionicsSampleJournal(url: journalURL)
         XCTAssertEqual(reopened.samples, Array(samples.prefix(3)))
-        XCTAssertEqual(try fileSize(journalURL), 3 * 29)
+        XCTAssertEqual(try fileSize(journalURL), Self.header.count + 3 * Self.recordSize)
 
         XCTAssertEqual(SibionicsSampleJournal(url: journalURL).samples, Array(samples.prefix(3)))
     }
@@ -196,12 +251,12 @@ final class SibionicsSampleJournalTests: XCTestCase {
 
         // Flip one payload byte of record 2 without touching its CRC.
         var bytes = [UInt8](try Data(contentsOf: journalURL))
-        bytes[29 + 12] ^= 0xFF
+        bytes[Self.header.count + Self.recordSize + 12] ^= 0xFF
         try Data(bytes).write(to: journalURL)
 
         let reopened = SibionicsSampleJournal(url: journalURL)
         XCTAssertEqual(reopened.samples, [samples[0]])
-        XCTAssertEqual(try fileSize(journalURL), 29)
+        XCTAssertEqual(try fileSize(journalURL), Self.header.count + Self.recordSize)
 
         XCTAssertTrue(reopened.append(sample(2)))
         XCTAssertEqual(SibionicsSampleJournal(url: journalURL).samples.map(\.index), [1, 2])
@@ -266,11 +321,58 @@ final class SibionicsSampleJournalTests: XCTestCase {
         SibionicsSampleJournal(url: makeURL("missing.bin")).clear()
     }
 
+    func testClearFailureMarksJournalNonWritable() throws {
+        #if canImport(Darwin)
+        try XCTSkipIf(geteuid() == 0, "permission bits do not stop root")
+        #endif
+
+        let journal = SibionicsSampleJournal(url: journalURL)
+        XCTAssertEqual(journal.append(contentsOf: [sample(1), sample(2), sample(3)]), 3)
+        let before = try Data(contentsOf: journalURL)
+
+        let manager = FileManager.default
+        let directoryAttributes = try manager.attributesOfItem(atPath: directory.path)
+        let fileAttributes = try manager.attributesOfItem(atPath: journalURL.path)
+        let directoryPermissions = directoryAttributes[.posixPermissions] as? NSNumber ?? 0o755
+        let filePermissions = fileAttributes[.posixPermissions] as? NSNumber ?? 0o644
+
+        let restorePermissions = {
+            try? manager.setAttributes(
+                [.posixPermissions: filePermissions], ofItemAtPath: self.journalURL.path
+            )
+            try? manager.setAttributes(
+                [.posixPermissions: directoryPermissions], ofItemAtPath: self.directory.path
+            )
+        }
+        defer { restorePermissions() }
+
+        // Neither removing (parent not writable) nor truncating (file not
+        // writable) can succeed.
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        try manager.setAttributes([.posixPermissions: 0o400], ofItemAtPath: journalURL.path)
+
+        journal.clear()
+
+        // The old file is still there, so memory must still describe it and
+        // appends must not start over at offset 0.
+        XCTAssertEqual(journal.samples.map(\.index), [1, 2, 3])
+        XCTAssertFalse(journal.append(sample(4)))
+        XCTAssertEqual(try Data(contentsOf: journalURL), before)
+
+        restorePermissions()
+
+        // Index 4 was never written and nothing was resurrected or lost.
+        let reopened = SibionicsSampleJournal(url: journalURL)
+        XCTAssertEqual(reopened.samples.map(\.index), [1, 2, 3])
+        XCTAssertEqual(try Data(contentsOf: journalURL), before)
+    }
+
     // MARK: - Format
 
-    /// Pins byte order, field order and the CRC input: the Kotlin file is
-    /// big-endian and so is v1. Variant IDs are `eu`=0, `hematonix`=1,
-    /// `chinese`=2, `sibionics2`=3, `gs3`=4 and must never be renumbered.
+    /// Pins the file header, byte order, field order and the CRC input. The
+    /// journal is our own format: `SBRJ` plus version 1, then big-endian
+    /// records. Variant IDs are `eu`=0, `hematonix`=1, `chinese`=2,
+    /// `sibionics2`=3, `gs3`=4 and must never be renumbered.
     func testRecordLayoutMatchesV1Spec() throws {
         let journal = SibionicsSampleJournal(url: journalURL)
         XCTAssertTrue(
@@ -286,7 +388,7 @@ final class SibionicsSampleJournalTests: XCTestCase {
             )
         )
 
-        let expected: [UInt8] = [
+        let expectedRecord: [UInt8] = [
             0x00, 0x00, 0x00, 0x07,  // index Int32
             0x00, 0x00, 0x01, 0x8B, 0xCF, 0xE5, 0x68, 0x7B,  // timestamp Int64 ms
             0x40, 0xB0, 0x00, 0x00,  // raw Float32
@@ -295,7 +397,10 @@ final class SibionicsSampleJournalTests: XCTestCase {
             0x02,                    // variant UInt8 (.chinese)
             0x9E, 0xC9, 0x93, 0xD1,  // CRC32 over the preceding 25 bytes
         ]
-        XCTAssertEqual([UInt8](try Data(contentsOf: journalURL)), expected)
+        XCTAssertEqual(
+            [UInt8](try Data(contentsOf: journalURL)),
+            Self.header + expectedRecord
+        )
     }
 
     func testVariantIDsAreFixed() throws {
@@ -306,9 +411,9 @@ final class SibionicsSampleJournalTests: XCTestCase {
         }
 
         let bytes = [UInt8](try Data(contentsOf: journalURL))
-        XCTAssertEqual(bytes.count, variants.count * 29)
+        XCTAssertEqual(bytes.count, Self.header.count + variants.count * Self.recordSize)
         for (offset, variant) in variants.enumerated() {
-            XCTAssertEqual(bytes[offset * 29 + 24], UInt8(offset), "variant \(variant)")
+            XCTAssertEqual(bytes[Self.header.count + offset * Self.recordSize + 24], UInt8(offset), "variant \(variant)")
         }
         XCTAssertEqual(SibionicsSampleJournal(url: journalURL).samples.map(\.variant), variants)
     }

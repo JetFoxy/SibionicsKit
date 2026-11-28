@@ -7,9 +7,11 @@ import Foundation
 /// live values may be published again, so the journal must survive restarts and
 /// must never lose the records it already accepted.
 ///
-/// ## v1 record
+/// ## File header and v1 record
 ///
-/// The file is a bare sequence of 29-byte records, big-endian, no header:
+/// The file opens with a 5-byte header: the magic `SBRJ` (`0x5342524A`) followed
+/// by format version `1`. It is written once, when the file is created, and is
+/// never rewritten. Records follow immediately, each 29 bytes and big-endian:
 ///
 /// | offset | bytes | field |
 /// | --- | --- | --- |
@@ -21,15 +23,20 @@ import Foundation
 /// | 24 | 1 | `variant` as `UInt8` |
 /// | 25 | 4 | CRC-32 (IEEE) over bytes 0..<25, big-endian |
 ///
-/// Variant IDs are fixed for the lifetime of the format and must never be
-/// renumbered: `eu` = 0, `hematonix` = 1, `chinese` = 2, `sibionics2` = 3,
-/// `gs3` = 4. Big-endian matches the Kotlin driver and the wire protocol;
+/// Offsets are relative to the start of a record; the first record starts at
+/// file offset 5. Variant IDs are fixed for the lifetime of the format and must
+/// never be renumbered: `eu` = 0, `hematonix` = 1, `chinese` = 2,
+/// `sibionics2` = 3, `gs3` = 4. Big-endian matches the wire protocol;
 /// reinterpreting a file with the wrong width or endianness fails the CRC.
 ///
-/// There is no magic or version word in the record. v1 is the file's identity:
-/// the owner stores a file identifier beside the journal cursor in `rawState`,
-/// so a future format is introduced as a new file, not as a reinterpretation of
-/// this one.
+/// This is our own versioned format, not the Kotlin driver's. Kotlin writes
+/// `MAGIC 0x534A5231`, `VERSION 1`, a 36-byte payload carrying an `Int32`
+/// variant ID, and a trailing CRC - 40 bytes per record - into
+/// `source-samples-v1.bin`; its files are neither readable here nor written by
+/// this journal, and nothing should assume the two are interchangeable. A file
+/// whose header is absent, short or different is treated as foreign: it exposes
+/// no samples, refuses appends, and its bytes are left untouched - it is never
+/// truncated to zero. Only an explicit ``clear()`` discards it.
 ///
 /// ## Torn tails
 ///
@@ -60,6 +67,8 @@ import Foundation
 /// streamed in chunks and only the decoded samples are retained (one entry per
 /// index), never the whole byte stream.
 public final class SibionicsSampleJournal {
+    private static let headerSize = 5
+    private static let header: Data = Data([0x53, 0x42, 0x52, 0x4A, 0x01])  // "SBRJ", v1
     private static let recordSize = 29
     private static let payloadSize = 25
     private static let readChunkSize = 64 * 1024
@@ -169,29 +178,46 @@ public final class SibionicsSampleJournal {
     }
 
     /// Forgets every sample and removes the file. The journal stays usable: the
-    /// next append creates a fresh file at the same URL. Removal is best effort;
-    /// if it fails the file is truncated instead. A volume that permits neither
-    /// leaves the old file in place, which a later reopen would read again - the
-    /// non-throwing interface has no way to report that.
+    /// next append creates a fresh file with a new header. Removal is best
+    /// effort; if it fails the file is truncated instead. If neither works the
+    /// journal becomes non-writable and keeps the samples that are still on
+    /// disk, so a later reopen cannot see a different journal than the one this
+    /// instance reports.
     public func clear() {
         lock.lock()
         defer { lock.unlock() }
         loadIfNeeded()
+
+        let manager = FileManager.default
+        if manager.fileExists(atPath: url.path) {
+            do {
+                try manager.removeItem(at: url)
+            } catch {
+                guard Self.truncateToEmpty(url) else {
+                    // The old file, header and records are still there. Keep
+                    // memory describing it and refuse appends rather than
+                    // writing over the stale tail from offset 0.
+                    writable = false
+                    return
+                }
+            }
+        }
+
         byIndex.removeAll()
         orderedCache = nil
         appendOffset = 0
         writable = true
+    }
 
-        let manager = FileManager.default
-        guard manager.fileExists(atPath: url.path) else { return }
+    private static func truncateToEmpty(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forWritingTo: url) else { return false }
+        defer { try? handle.close() }
         do {
-            try manager.removeItem(at: url)
+            try handle.truncate(atOffset: 0)
+            try handle.synchronize()
+            return true
         } catch {
-            if let handle = try? FileHandle(forWritingTo: url) {
-                defer { try? handle.close() }
-                try? handle.truncate(atOffset: 0)
-                try? handle.synchronize()
-            }
+            return false
         }
     }
 
@@ -206,6 +232,21 @@ public final class SibionicsSampleJournal {
             return
         }
         defer { try? handle.close() }
+
+        let header: Data
+        do {
+            header = try handle.read(upToCount: Self.headerSize) ?? Data()
+        } catch {
+            writable = false
+            return
+        }
+        guard header.count == Self.headerSize, header.elementsEqual(Self.header) else {
+            // Foreign file: missing, short or different header. Expose nothing
+            // and leave every byte where it is; only clear() may discard it.
+            writable = false
+            return
+        }
+        appendOffset = UInt64(Self.headerSize)
 
         var buffer = Data()
         loadLoop: while true {
@@ -272,11 +313,17 @@ public final class SibionicsSampleJournal {
         guard let handle = try? FileHandle(forWritingTo: url) else { return false }
         defer { try? handle.close() }
 
+        var payload = Data()
+        if appendOffset == 0 {
+            payload.append(Self.header)
+        }
+        payload.append(records)
+
         do {
             try handle.seek(toOffset: appendOffset)
-            try handle.write(contentsOf: records)
+            try handle.write(contentsOf: payload)
             try handle.synchronize()
-            appendOffset += UInt64(records.count)
+            appendOffset += UInt64(payload.count)
             return true
         } catch {
             try? handle.truncate(atOffset: appendOffset)
