@@ -53,16 +53,4 @@ public enum SibionicsVariantLock {
     ) -> SibionicsVariant {
         isUserChoice ? requested : (existing ?? requested)
     }
-
-    /// Key groups to try, in order, for one connection. The locked variant's own
-    /// key always leads - it is the only key the sensor is known to want - and the
-    /// rest exist solely so an auth that draws no response at all can still fall
-    /// through. Distinct by the material that actually decides authentication, so
-    /// variants sharing a key are never tried twice.
-    public static func keyOrder(lockedVariant: SibionicsVariant) -> [SibionicsVariant] {
-        var seen = Set<String>()
-        return ([lockedVariant] + defaultKeyOrder).filter {
-            seen.insert($0.appID + $0.registrationKeyHex).inserted
-        }
-    }
 }
