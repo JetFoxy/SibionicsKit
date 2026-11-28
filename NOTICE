@@ -39,11 +39,13 @@ or replaced. Shipping the pipeline is a deliberate, documented risk rather than 
 
 ## Permission
 
-Grant: <pending — to be recorded in this NOTICE with its date and file list>
+Permission recorded: 2026-11-28.
 
-The written grant, once recorded here with a date, covers the iGlucco Swift files, the
-JugglucoNG SiBionics Kotlin files, the generated conversion cores and the test fixtures, and
-states that they may be redistributed and modified under the MIT License.
+The author of the SiBionics driver implementation in the iGlucco and JugglucoNG repositories
+(GitHub `@ctqvva`) has granted permission to redistribute that SiBionics work — the iGlucco Swift
+files, the JugglucoNG SiBionics Kotlin files, the generated conversion cores and the test fixtures
+derived from it — under the MIT License, including modification and redistribution. The written
+grant is held by the repository owner and covers the files named above.
 
 ## Registration keys
 

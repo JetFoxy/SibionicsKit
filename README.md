@@ -60,5 +60,4 @@ elsewhere.
 ## License
 
 MIT — see [LICENSE](LICENSE). Provenance, the two-tier licensing of the protocol layer and the
-recovered conversion pipeline, and the pending written permission are recorded in
-[NOTICE](NOTICE).
+recovered conversion pipeline, and the recorded written permission are in [NOTICE](NOTICE).
