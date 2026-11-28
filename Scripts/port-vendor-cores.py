@@ -2179,8 +2179,6 @@ class Emitter:
         name = dotted_name(expr[1])
         if name in ("runCatching", "kotlin.runCatching"):
             return True
-        if name in ("use", "also", "apply") and expr[1][0] == "member":
-            return True
         if expr[1][0] == "member" and expr[1][2] == "use":
             return True
         if expr[1][0] == "member" and expr[1][2] == "getOrDefault":
@@ -2198,7 +2196,7 @@ class Emitter:
                 raise TranslationError("getOrDefault without a transparent receiver")
             self.emit_transparent(inner, indent, target)
             return
-        if callee[0] == "member" and callee[2] in ("use", "also", "apply"):
+        if callee[0] == "member" and callee[2] == "use":
             receiver = callee[1]
             lam = args[-1]
             if lam[0] != "lambda":
