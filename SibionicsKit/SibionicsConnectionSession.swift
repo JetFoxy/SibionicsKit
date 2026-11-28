@@ -60,7 +60,9 @@ public final class SibionicsConnectionSession {
     private var keyGroupIndex = 0
     private var rotateKeyOnNextConnection = false
     private var backoff = SibionicsReconnectBackoff()
-    private var sessionStart: Date?
+    /// The tracked session start, adopted by the manager for lifetime and
+    /// warm-up arithmetic. A reading-derived start is the sensor's own.
+    public private(set) var sessionStart: Date?
     private var lastSeen: Date?
     private var restoringHistory = false
     private var requestedData = false
@@ -217,8 +219,17 @@ public final class SibionicsConnectionSession {
     /// every window is still in the future.
     public func tick() -> [SibionicsSessionAction] {
         let current = now()
-        let expired = deadlines.filter { $0.date <= current }
+        var expired = deadlines.filter { $0.date <= current }
         guard !expired.isEmpty else { return [] }
+
+        // A restore is not a variant failure. Reconnecting in the middle of a
+        // replay arms the normal auth windows, and the no-stream evidence must
+        // not turn an unfinished transfer into a terminal verdict.
+        if restoringHistory {
+            clear(.noStream)
+            expired.removeAll { $0.kind == .noStream }
+            guard !expired.isEmpty else { return [] }
+        }
 
         // The no-stream evidence outranks every step window: a late tick must
         // not turn a wrong variant into one more auth retry.
@@ -297,7 +308,10 @@ public final class SibionicsConnectionSession {
         }
         // A replay keeps its own status until the first live reading: the link
         // dropping in the middle of a history transfer is not the end of it.
-        guard !restoringHistory else { return [] }
+        guard !restoringHistory else {
+            arm(.restoreHistory, after: SibionicsSessionTiming.restoreHistoryWindow)
+            return []
+        }
         status = .connecting
         return [.publishStatus(.connecting)]
     }

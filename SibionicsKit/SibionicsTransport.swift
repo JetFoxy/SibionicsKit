@@ -71,6 +71,30 @@ public enum SibionicsSessionStatus: Equatable, Sendable {
     case failed(String)
 }
 
+/// The transport surface the CGM manager drives.
+///
+/// `SibionicsCentralTransport` is the production implementation; the protocol
+/// exists so the manager can be tested without CoreBluetooth. It is
+/// deliberately small: events arrive through ``onEvent``, instructions leave
+/// through ``send(_:)``, and the manager owns retry pacing through
+/// ``connect(after:)``. ``onEvent`` is stored strongly by the transport, so a
+/// manager must capture itself weakly in the handler.
+public protocol SibionicsTransporting: AnyObject {
+    /// Receives transport events on the transport's own queue.
+    var onEvent: (SibionicsTransportEvent) -> Void { get set }
+
+    /// Execute one session action. Actions that need a characteristic which is
+    /// not known yet are queued by the transport.
+    func send(_ action: SibionicsSessionAction)
+
+    /// Begin one connection attempt after `delay` seconds. The transport does
+    /// not retry by itself.
+    func connect(after delay: TimeInterval)
+
+    /// Drop the link and stop scanning without reporting a disconnect.
+    func stop()
+}
+
 /// Transport channel tags.
 ///
 /// The vendor UUIDs are 16-bit (`FF30`/`FF31`/`FF32`); the session speaks in

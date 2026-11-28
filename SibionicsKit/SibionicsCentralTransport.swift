@@ -155,7 +155,7 @@ struct SibionicsEventBuffer {
 ///
 /// Every delegate callback and every action runs on one private serial queue, and
 /// `onEvent` is invoked there.
-public final class SibionicsCentralTransport: NSObject {
+public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
     /// `CONNECT_CALLBACK_TIMEOUT_MS` (SibionicsBleManager.kt:87).
     public static let connectCallbackTimeout: TimeInterval = 20
 

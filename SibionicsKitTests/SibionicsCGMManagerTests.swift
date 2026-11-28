@@ -1,0 +1,550 @@
+import Foundation
+import LoopKit
+import SibionicsCore
+import XCTest
+@testable import SibionicsKit
+
+/// The manager surface: state, warm-up, lifetime, status, persistence and the
+/// single reading path. A fake transport drives the real connection session and
+/// decoder, so no CoreBluetooth and no wall-clock waits are involved.
+///
+/// Every serial, address and code in this file is a placeholder.
+final class SibionicsCGMManagerTests: XCTestCase {
+    private let notifyTag = SibionicsTransportCharacteristic.notifyFF31
+    private let writeTag = SibionicsTransportCharacteristic.writeFF32
+    private let address: [UInt8] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55]
+
+    private final class Clock {
+        var date = Date(timeIntervalSince1970: 1_700_000_000)
+    }
+
+    private final class FakeTransport: SibionicsTransporting {
+        var onEvent: (SibionicsTransportEvent) -> Void = { _ in }
+        private(set) var sent: [SibionicsSessionAction] = []
+        private(set) var connectDelays: [TimeInterval] = []
+        private(set) var stopCount = 0
+
+        func send(_ action: SibionicsSessionAction) {
+            sent.append(action)
+        }
+
+        func connect(after delay: TimeInterval) {
+            connectDelays.append(delay)
+        }
+
+        func stop() {
+            stopCount += 1
+        }
+
+        func emit(_ event: SibionicsTransportEvent) {
+            onEvent(event)
+        }
+    }
+
+    private var journalDirectories: [URL] = []
+
+    override func tearDown() {
+        for directory in journalDirectories {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        journalDirectories.removeAll()
+        super.tearDown()
+    }
+
+    // MARK: - Fixtures
+
+    private func identity(variant: SibionicsVariant = .eu) -> SibionicsIdentity {
+        SibionicsIdentity(
+            serial: "SN000000000001",
+            batch: "B000",
+            shortCode: "ABCD1234",
+            probeCode: nil,
+            variant: variant
+        )
+    }
+
+    private func makeManager(
+        clock: Clock,
+        variant: SibionicsVariant = .eu,
+        start: Date? = nil,
+        startVerified: Bool = false,
+        lastIndex: Int? = nil,
+        lastGlucose: Float? = nil,
+        lastReadingAt: Date? = nil
+    ) -> (SibionicsCGMManager, FakeTransport) {
+        let state = SibionicsState(
+            identity: identity(variant: variant),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: startVerified,
+            lastIndex: lastIndex,
+            lastGlucoseMgdl: lastGlucose,
+            lastReadingAt: lastReadingAt
+        )
+        return makeManager(state: state, clock: clock)
+    }
+
+    private func makeManager(
+        state: SibionicsState,
+        clock: Clock
+    ) -> (SibionicsCGMManager, FakeTransport) {
+        let transport = FakeTransport()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sibionics-manager-\(UUID().uuidString)", isDirectory: true)
+        journalDirectories.append(directory)
+
+        let manager = SibionicsCGMManager(
+            state: state,
+            transport: transport,
+            journalDirectory: directory,
+            now: { clock.date }
+        )
+        return (manager, transport)
+    }
+
+    private func v120Handshake(_ opcode: UInt8) -> Data {
+        var plaintext: [UInt8] = [0x04, opcode, 0x00, 0x00, 0x00]
+        plaintext[4] = SibionicsKeys.checksum(Array(plaintext[0 ..< 4]))
+        return Data(SibionicsKeys.encrypt(plaintext))
+    }
+
+    private func v120DataFrame(
+        baseIndex: UInt16,
+        baseEventTime: UInt32,
+        entries: [(temp: UInt16, impedance: UInt16, glucose: UInt16, flags: UInt8)]
+    ) -> Data {
+        let count = entries.count
+        var plaintext = [UInt8](repeating: 0, count: 9 + count * 8 + 1)
+        let checksumIndex = plaintext.count - 1
+        plaintext[0] = UInt8(checksumIndex)
+        plaintext[1] = 0x08
+        plaintext[2] = UInt8(count)
+        plaintext[3] = UInt8(baseIndex & 0xFF)
+        plaintext[4] = UInt8((baseIndex >> 8) & 0xFF)
+        plaintext[5] = UInt8(baseEventTime & 0xFF)
+        plaintext[6] = UInt8((baseEventTime >> 8) & 0xFF)
+        plaintext[7] = UInt8((baseEventTime >> 16) & 0xFF)
+        plaintext[8] = UInt8((baseEventTime >> 24) & 0xFF)
+
+        for (i, entry) in entries.enumerated() {
+            let offset = 9 + i * 8
+            plaintext[offset] = UInt8(entry.temp & 0xFF)
+            plaintext[offset + 1] = UInt8((entry.temp >> 8) & 0xFF)
+            plaintext[offset + 2] = UInt8(entry.impedance & 0xFF)
+            plaintext[offset + 3] = UInt8((entry.impedance >> 8) & 0xFF)
+            plaintext[offset + 4] = UInt8(entry.glucose & 0xFF)
+            plaintext[offset + 5] = UInt8((entry.glucose >> 8) & 0xFF)
+            plaintext[offset + 6] = entry.flags
+            plaintext[offset + 7] = 0x00
+        }
+
+        plaintext[checksumIndex] = SibionicsKeys.checksum(Array(plaintext[0 ..< checksumIndex]))
+        return Data(SibionicsKeys.encrypt(plaintext))
+    }
+
+    private func entries(
+        count: Int,
+        rawTenths: UInt16 = 56,
+        temperatureTenths: UInt16 = 248
+    ) -> [(temp: UInt16, impedance: UInt16, glucose: UInt16, flags: UInt8)] {
+        Array(
+            repeating: (temp: temperatureTenths, impedance: 1200, glucose: rawTenths, flags: 0x01),
+            count: count
+        )
+    }
+
+    private func driveToStreaming(_ transport: FakeTransport) {
+        transport.emit(.connected)
+        transport.emit(.servicesResolved)
+        transport.emit(.addressResolved(address))
+        transport.emit(.notification(notifyTag, v120Handshake(0x01)))
+        transport.emit(.notification(notifyTag, v120Handshake(0x08)))
+    }
+
+    private func authenticate(_ transport: FakeTransport) {
+        transport.emit(.connected)
+        transport.emit(.servicesResolved)
+        transport.emit(.addressResolved(address))
+        transport.emit(.notification(notifyTag, v120Handshake(0x01)))
+    }
+
+    private func fetch(_ manager: SibionicsCGMManager, file: StaticString = #filePath, line: UInt = #line) -> [NewGlucoseSample] {
+        var result: CGMReadingResult?
+        manager.fetchNewDataIfNeeded { result = $0 }
+        guard let result else {
+            XCTFail("fetchNewDataIfNeeded did not call its completion", file: file, line: line)
+            return []
+        }
+        switch result {
+        case let .newData(samples):
+            return samples
+        case .noData:
+            return []
+        case .unreliableData:
+            XCTFail("unexpected unreliableData result", file: file, line: line)
+            return []
+        case let .error(error):
+            XCTFail("unexpected error result: \(error)", file: file, line: line)
+            return []
+        }
+    }
+
+    // MARK: - Warm-up
+
+    func testWarmupSuppressesReadings() {
+        let clock = Clock()
+        let start = clock.date
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true
+        )
+        driveToStreaming(transport)
+
+        let base = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 5))
+        ))
+
+        XCTAssertEqual(fetch(manager).count, 0)
+        XCTAssertTrue(manager.cgmManagerStatus.inSensorWarmup)
+        XCTAssertEqual(manager.cgmStatusHighlight?.state, .normalCGM)
+
+        // 121 minutes after the sensor's own start the warm-up is over and the
+        // same pipeline value is publishable.
+        clock.date = start.addingTimeInterval(121 * 60)
+        let laterBase = base + 120 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(
+                baseIndex: 121,
+                baseEventTime: laterBase,
+                entries: entries(count: 5, rawTenths: 88, temperatureTenths: 340)
+            )
+        ))
+
+        XCTAssertFalse(manager.cgmManagerStatus.inSensorWarmup)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
+    // MARK: - Lifetime
+
+    func testLifetimeComesFromVariant() throws {
+        let clock = Clock()
+        let now = clock.date
+
+        let sibionics2Start = now.addingTimeInterval(-11 * 24 * 60 * 60)
+        let (sibionics2, _) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: sibionics2Start,
+            startVerified: true
+        )
+        let sibionics2Progress = try XCTUnwrap(sibionics2.cgmLifecycleProgress)
+        XCTAssertEqual(sibionics2Progress.percentComplete, 0.5, accuracy: 0.001)
+
+        let euStart = now.addingTimeInterval(-7 * 24 * 60 * 60)
+        let (eu, _) = makeManager(clock: clock, variant: .eu, start: euStart, startVerified: true)
+        let euProgress = try XCTUnwrap(eu.cgmLifecycleProgress)
+        XCTAssertEqual(euProgress.percentComplete, 0.5, accuracy: 0.001)
+
+        // An unverified start is not a lifetime. The UI shows "Unknown".
+        let (unverified, _) = makeManager(clock: clock, start: euStart, startVerified: false)
+        XCTAssertNil(unverified.cgmLifecycleProgress)
+    }
+
+    // MARK: - Status
+
+    func testStatusHighlightReflectsSessionState() throws {
+        let clock = Clock()
+        let (streaming, streamingTransport) = makeManager(clock: clock)
+        driveToStreaming(streamingTransport)
+        XCTAssertEqual(streaming.session.status, .streaming)
+        XCTAssertNil(streaming.cgmStatusHighlight)
+        XCTAssertTrue(streaming.cgmManagerStatus.hasValidSensorSession)
+        XCTAssertFalse(streaming.cgmManagerStatus.isInoperable)
+
+        let (unavailable, unavailableTransport) = makeManager(clock: clock)
+        unavailableTransport.emit(.connected)
+        unavailableTransport.emit(.servicesResolved)
+        unavailableTransport.emit(.addressResolved([]))
+
+        XCTAssertEqual(unavailable.session.status, .addressUnavailable)
+        let highlight = try XCTUnwrap(unavailable.cgmStatusHighlight)
+        XCTAssertEqual(highlight.state, .critical)
+        XCTAssertFalse(highlight.localizedMessage.isEmpty)
+        XCTAssertFalse(unavailable.cgmManagerStatus.hasValidSensorSession)
+        XCTAssertTrue(unavailable.cgmManagerStatus.isInoperable)
+    }
+
+    // MARK: - Fetch
+
+    func testFetchReturnsStoredReadingRatio() {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(clock: clock, start: start, startVerified: true)
+        driveToStreaming(transport)
+
+        XCTAssertEqual(manager.expectedGlucoseSampleInterval, SibionicsSessionPolicy.readingInterval)
+
+        // Ten contiguous minutes, one entry per minute. The first refresh lands
+        // at the fifth sample, so five minutes are publishable and they are one
+        // minute apart.
+        let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 100, baseEventTime: firstMinute, entries: entries(count: 10))
+        ))
+
+        let firstFetch = fetch(manager)
+        XCTAssertGreaterThanOrEqual(firstFetch.count, 5)
+        for pair in zip(firstFetch, firstFetch.dropFirst()) {
+            XCTAssertEqual(pair.1.date.timeIntervalSince(pair.0.date), 60, accuracy: 0.001)
+        }
+        XCTAssertEqual(fetch(manager).count, 0)
+    }
+
+    // MARK: - Pipeline snapshot
+
+    func testPipelineSnapshotIsBoundToSensorAndSensitivity() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let (source, sourceTransport) = makeManager(clock: clock, start: start, startVerified: true)
+        driveToStreaming(sourceTransport)
+
+        let base = UInt32(now.timeIntervalSince1970) - 9 * 60
+        sourceTransport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 100, baseEventTime: base, entries: entries(count: 10))
+        ))
+        XCTAssertFalse(fetch(source).isEmpty)
+        let snapshot = try XCTUnwrap(source.currentState.pipeline)
+
+        let matching = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true,
+            lastIndex: 110,
+            pipeline: SibionicsPipelineSnapshot(sensitivity: 1.44, data: snapshot)
+        )
+        let (restored, restoredTransport) = makeManager(state: matching, clock: clock)
+        driveToStreaming(restoredTransport)
+
+        let nextBase = base + 10 * 60
+        sourceTransport.emit(.notification(
+            notifyTag,
+            v120DataFrame(
+                baseIndex: 110,
+                baseEventTime: nextBase,
+                entries: entries(count: 5, rawTenths: 90, temperatureTenths: 340)
+            )
+        ))
+        let sourceValues = fetch(source).map {
+            $0.quantity.doubleValue(for: .milligramsPerDeciliter)
+        }
+        XCTAssertEqual(sourceValues.count, 5)
+
+        restoredTransport.emit(.notification(
+            notifyTag,
+            v120DataFrame(
+                baseIndex: 110,
+                baseEventTime: nextBase,
+                entries: entries(count: 5, rawTenths: 90, temperatureTenths: 340)
+            )
+        ))
+        let restoredValues = fetch(restored).map {
+            $0.quantity.doubleValue(for: .milligramsPerDeciliter)
+        }
+        XCTAssertEqual(restoredValues, sourceValues)
+
+        // The same bytes at another sensitivity describe another pipeline; it
+        // must not be restored, and the cold continuation differs.
+        var wrongSensitivity = matching
+        wrongSensitivity.sensitivity = 1.50
+        let (cold, coldTransport) = makeManager(state: wrongSensitivity, clock: clock)
+        driveToStreaming(coldTransport)
+        coldTransport.emit(.notification(
+            notifyTag,
+            v120DataFrame(
+                baseIndex: 110,
+                baseEventTime: nextBase,
+                entries: entries(count: 5, rawTenths: 90, temperatureTenths: 340)
+            )
+        ))
+        let coldValues = fetch(cold).map {
+            $0.quantity.doubleValue(for: .milligramsPerDeciliter)
+        }
+        XCTAssertNotEqual(coldValues, sourceValues)
+    }
+
+    // MARK: - Calibration
+
+    func testManualCalibrationIsUnsupported() {
+        let clock = Clock()
+        let (manager, _) = makeManager(clock: clock)
+        XCTAssertFalse(manager.supportsManualCalibration)
+    }
+
+    // MARK: - Logging
+
+    func testLoggerUsesSibionicsSubsystem() {
+        XCTAssertEqual(SibionicsLogger.subsystem, "SibionicsKit")
+        XCTAssertEqual(SibionicsLogger.category, "cgm")
+
+        SibionicsLogger.info("manager test marker 5100")
+        let lines = SibionicsLogger.recentLines(limit: 5)
+        XCTAssertTrue(lines.contains { $0.contains("manager test marker 5100") })
+        XCTAssertTrue(SibionicsLogger.recentLines(limit: 0).isEmpty)
+    }
+
+    // MARK: - Reset comfort freshness
+
+    func testStaleGlucoseIsNotUsedForResetComfort() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-22 * 24 * 60 * 60)
+
+        let (stale, _) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: start,
+            startVerified: true,
+            lastGlucose: 110,
+            lastReadingAt: now.addingTimeInterval(-20 * 60)
+        )
+        XCTAssertNil(stale.freshGlucoseForReset(now: now))
+        XCTAssertFalse(stale.resetDecision(now: now).resetNow)
+
+        let (fresh, _) = makeManager(
+            clock: clock,
+            variant: .sibionics2,
+            start: start,
+            startVerified: true,
+            lastGlucose: 110,
+            lastReadingAt: now.addingTimeInterval(-60)
+        )
+        XCTAssertEqual(try XCTUnwrap(fresh.freshGlucoseForReset(now: now)), 110)
+        // A finite comfort rate is still required; with only one reading the
+        // manager reports no rate rather than inventing one.
+        XCTAssertFalse(fresh.resetDecision(now: now).resetNow)
+    }
+
+    // MARK: - Wrong-variant counter
+
+    func testReconnectDuringRestoreDoesNotDeclareWrongVariant() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        // A live index below the cursor is a transmitter restart: the session
+        // asks for a replay from the first minute.
+        let base = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 1))
+        ))
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+        XCTAssertTrue(transport.sent.contains(
+            .write(writeTag, Data(SibionicsHandshake.dataRequest(lastIndex: 0)))
+        ))
+
+        // Reconnect in the middle of the replay and accept auth; the no-stream
+        // evidence window is armed while the transfer is still in flight.
+        transport.emit(.disconnected(nil))
+        transport.emit(.connected)
+        transport.emit(.servicesResolved)
+        transport.emit(.addressResolved(address))
+        transport.emit(.notification(notifyTag, v120Handshake(0x01)))
+
+        clock.date = clock.date.addingTimeInterval(31)
+        manager.tick()
+
+        // 31 s of silence is the wrong-variant evidence on a normal connection,
+        // but not while a restore is in progress.
+        XCTAssertEqual(manager.session.status, .restoringHistory)
+
+        clock.date = clock.date.addingTimeInterval(200)
+        manager.tick()
+        XCTAssertEqual(manager.session.status, .failed("History restore timed out"))
+    }
+
+    func testReadingArrivalResetsWrongVariantCounter() {
+        let clock = Clock()
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: clock.date,
+            startVerified: true
+        )
+
+        for _ in 0 ..< 2 {
+            authenticate(transport)
+            transport.emit(.disconnected(nil))
+        }
+        XCTAssertNotEqual(manager.session.status, .wrongVariant)
+
+        // A reading arrives on the next authenticated connection and clears the
+        // no-data counter before the link drops.
+        authenticate(transport)
+        let base = UInt32(clock.date.timeIntervalSince1970)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: base, entries: entries(count: 1))
+        ))
+        transport.emit(.disconnected(nil))
+
+        for _ in 0 ..< 2 {
+            authenticate(transport)
+            transport.emit(.disconnected(nil))
+        }
+        XCTAssertNotEqual(manager.session.status, .wrongVariant)
+
+        // The third accepted-auth connection without data is the wrong-variant
+        // evidence only after the reset has been forgotten.
+        authenticate(transport)
+        transport.emit(.disconnected(nil))
+        XCTAssertEqual(manager.session.status, .wrongVariant)
+    }
+
+    // MARK: - Retention and validation
+
+    private final class WeakManagerReference {
+        weak var value: SibionicsCGMManager?
+
+        init(_ value: SibionicsCGMManager) {
+            self.value = value
+        }
+    }
+
+    func testHandlerDoesNotRetainManager() {
+        let clock = Clock()
+        var manager: SibionicsCGMManager? = makeManager(clock: clock).0
+        let reference = WeakManagerReference(manager!)
+        XCTAssertNotNil(reference.value)
+
+        manager = nil
+        XCTAssertNil(reference.value)
+    }
+
+    func testNonFinitePipelineValueIsDropped() {
+        XCTAssertNil(SibionicsCGMManager.publishableGlucose(.nan))
+        XCTAssertNil(SibionicsCGMManager.publishableGlucose(.infinity))
+        XCTAssertNil(SibionicsCGMManager.publishableGlucose(-.infinity))
+        XCTAssertNil(SibionicsCGMManager.publishableGlucose(38.9))
+        XCTAssertNil(SibionicsCGMManager.publishableGlucose(500.1))
+        XCTAssertNil(SibionicsCGMManager.publishableGlucose(nil))
+        XCTAssertEqual(SibionicsCGMManager.publishableGlucose(39), 39)
+        XCTAssertEqual(SibionicsCGMManager.publishableGlucose(500), 500)
+    }
+}
