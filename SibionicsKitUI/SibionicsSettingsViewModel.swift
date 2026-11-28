@@ -276,14 +276,14 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     }
 
     /// Whether the text has the shape of a bare label serial, which is what the
-    /// scanner's code path derives its identity from. Used only to choose the
-    /// right rejection message.
+    /// scanner's code path derives its identity from. Digits alone are included:
+    /// ``SibionicsQR`` accepts an all-digit serial, so such a value must get the
+    /// scan prompt rather than "not a sensor code". Used only to choose the right
+    /// rejection message.
     private static func looksLikeSerial(_ raw: String) -> Bool {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return (10...20).contains(value.count)
             && value.allSatisfy { $0.isLetter || $0.isNumber }
-            && value.contains(where: \.isLetter)
-            && value.contains(where: \.isNumber)
             && !value.hasPrefix("01")
     }
 

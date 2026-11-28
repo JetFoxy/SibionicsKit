@@ -242,6 +242,17 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
             )
         )
 
+        // An all-digit value is a serial the scan accepts, so it gets the scan
+        // prompt too, not "not a sensor code".
+        XCTAssertFalse(serialEntry.submitManualEntry("1234567890123456"))
+        XCTAssertEqual(
+            serialEntry.errorMessage,
+            SibionicsUILocalized.string(
+                "onboarding.error.scanLabelInstead",
+                fallback: "A typed serial cannot reproduce the sensor code printed on the label, so it could pair the sensor with the wrong sensitivity. Scan the label, or paste the full code from it."
+            )
+        )
+
         // The SIBIONICS2 calibration serial is the one shape a scan derives from
         // the serial alone, so it still pairs without a camera.
         let sibionics2Entry = makeViewModel(store: MemoryStore())
