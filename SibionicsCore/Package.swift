@@ -11,7 +11,10 @@ let package = Package(
         .library(name: "SibionicsCore", targets: ["SibionicsCore"]),
     ],
     targets: [
-        .target(name: "SibionicsCore"),
+        .target(
+            name: "SibionicsCore",
+            exclude: ["Pipeline/Vendor/NOTICE"]
+        ),
         .testTarget(name: "SibionicsCoreTests", dependencies: ["SibionicsCore"]),
     ]
 )

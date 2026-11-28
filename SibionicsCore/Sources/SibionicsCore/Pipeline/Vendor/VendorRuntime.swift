@@ -1,10 +1,13 @@
 // GENERATED — do not edit.
 // Source: shared Kotlin preamble declared by the generated cores, sha256 05077db062898bbdad4fe43af1ff54886bad8e95b4c6a6940341e44b4c019408
-// Translator: Scripts/port-vendor-cores.py v0.1
+// Translator: Scripts/port-vendor-cores.py v0.2
 
 // Shared runtime for the generated vendor cores. Mirrors the Kotlin preamble
 // (Ptr, b, C_DONE, f32, uLt/uLe/uGt/uGe, sBorrow4, the little-endian readers and
 // writers) and adds the value-type conversions the numeric contract requires.
+// It also provides the small helpers the hand-written cores rely on: FloatArray
+// constructors, self-copy arraycopy, takeIf, substring, and java.io-compatible
+// (big-endian) data streams over ByteBuffer.
 
 import Foundation
 
@@ -164,4 +167,141 @@ func clampToInt64(_ value: Float) -> Int64 {
     if value <= Float(Int64.min) { return Int64.min }
     if value >= Float(Int64.max) { return Int64.max }
     return Int64(value)
+}
+
+extension ByteBuffer {
+    /// Kotlin `ByteArray(size) { index -> ... }` initializer.
+    convenience init(count: Int32, _ body: (Int32) -> UInt8) {
+        self.init(count: count)
+        for index in 0..<Int(count) {
+            bytes[index] = body(Int32(index))
+        }
+    }
+
+    /// Kotlin `ByteArray.copyOfRange(fromIndex, toIndex)`.
+    func copyOfRange(_ fromIndex: Int32, _ toIndex: Int32) -> ByteBuffer {
+        ByteBuffer(Array(bytes[Int(fromIndex)..<Int(toIndex)]))
+    }
+}
+
+/// Kotlin `FloatArray(size)`; a Swift array keeps indices native.
+func floatArray(_ count: Int32) -> [Float] {
+    [Float](repeating: 0, count: Int(count))
+}
+
+func floatArray(_ count: Int32, _ body: (Int32) -> Float) -> [Float] {
+    (0..<Int(count)).map { body(Int32($0)) }
+}
+
+/// Kotlin's self-copy `System.arraycopy(buffer, srcPos, buffer, dstPos, length)`.
+/// Swift arrays are values, so the copy returns a new array for the caller to
+/// assign back; the translator rejects a distinct source and destination.
+func arraycopy<T>(_ array: [T], _ srcPos: Int32, _ dstPos: Int32, _ length: Int32) -> [T] {
+    var result = array
+    let source = Int(srcPos)
+    let destination = Int(dstPos)
+    for index in 0..<Int(length) {
+        result[destination + index] = array[source + index]
+    }
+    return result
+}
+
+func takeIf<T>(_ value: T, _ predicate: (T) -> Bool) -> T? {
+    predicate(value) ? value : nil
+}
+
+func substring(_ text: String, _ start: Int32, _ end: Int32) -> String {
+    let lower = text.index(text.startIndex, offsetBy: Int(start))
+    let upper = text.index(text.startIndex, offsetBy: Int(end))
+    return String(text[lower..<upper])
+}
+
+/// Kotlin `ByteArrayOutputStream` (java.io).
+final class ByteArrayOutputStream {
+    var bytes: [UInt8] = []
+
+    func toByteArray() -> ByteBuffer {
+        ByteBuffer(bytes)
+    }
+}
+
+/// Kotlin `DataOutputStream` (java.io, big-endian), used by the hand-written
+/// snapshot methods. Big-endian matters: the Kotlin snapshots persist across
+/// the reference implementation and this port.
+final class DataOutputStream {
+    private let stream: ByteArrayOutputStream
+
+    init(_ stream: ByteArrayOutputStream) {
+        self.stream = stream
+    }
+
+    func writeInt(_ value: Int32) {
+        let bits = UInt32(bitPattern: value)
+        stream.bytes.append(UInt8(truncatingIfNeeded: bits >> 24))
+        stream.bytes.append(UInt8(truncatingIfNeeded: bits >> 16))
+        stream.bytes.append(UInt8(truncatingIfNeeded: bits >> 8))
+        stream.bytes.append(UInt8(truncatingIfNeeded: bits))
+    }
+
+    func writeFloat(_ value: Float) {
+        writeInt(Int32(bitPattern: value.bitPattern))
+    }
+
+    func writeBoolean(_ value: Bool) {
+        stream.bytes.append(value ? 1 : 0)
+    }
+
+    func write(_ value: ByteBuffer) {
+        stream.bytes.append(contentsOf: value.bytes)
+    }
+}
+
+/// Kotlin `ByteArrayInputStream` (java.io).
+final class ByteArrayInputStream {
+    let bytes: [UInt8]
+
+    init(_ buffer: ByteBuffer) {
+        bytes = buffer.bytes
+    }
+}
+
+/// Kotlin `DataInputStream` (java.io, big-endian). Reads are not bounds-checked;
+/// the snapshot restore guards the length before every read, as the Kotlin does.
+final class DataInputStream {
+    private let bytes: [UInt8]
+    private var position: Int32 = 0
+
+    init(_ stream: ByteArrayInputStream) {
+        bytes = stream.bytes
+    }
+
+    func readInt() -> Int32 {
+        let value = (UInt32(bytes[Int(position)]) << 24)
+            | (UInt32(bytes[Int(position) + 1]) << 16)
+            | (UInt32(bytes[Int(position) + 2]) << 8)
+            | UInt32(bytes[Int(position) + 3])
+        position &+= 4
+        return Int32(bitPattern: value)
+    }
+
+    func readFloat() -> Float {
+        Float(bitPattern: UInt32(bitPattern: readInt()))
+    }
+
+    func readBoolean() -> Bool {
+        let value = bytes[Int(position)]
+        position &+= 1
+        return value != 0
+    }
+
+    func readFully(_ destination: ByteBuffer) {
+        for index in 0..<Int(destination.count) {
+            destination.bytes[index] = bytes[Int(position) + index]
+        }
+        position &+= destination.count
+    }
+
+    func available() -> Int32 {
+        Int32(bytes.count) &- position
+    }
 }

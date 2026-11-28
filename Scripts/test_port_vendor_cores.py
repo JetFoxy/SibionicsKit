@@ -46,7 +46,7 @@ private fun writeF64(p: Ptr, value: Double) = writeI64(p, value.toRawBits())
 
 
 def translate(tail: str) -> str:
-    output, _stats = translator.translate(PREAMBLE + tail, "test.kt", "0" * 40, "v0.1")
+    output, _stats = translator.translate(PREAMBLE + tail, "test.kt", "0" * 40, translator.TRANSLATOR_VERSION)
     return output
 
 
@@ -108,11 +108,229 @@ class PreambleTests(unittest.TestCase):
         self.assertIn("sha256 abc123", runtime)
         self.assertIn("Translator: Scripts/port-vendor-cores.py v0.1", runtime)
 
+    def test_core_without_preamble_keeps_the_pinned_runtime_digest(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch) / "Core.kt"
+            output = Path(scratch) / "Core.swift"
+            source.write_text("private fun one(): Int = 1\n", encoding="utf-8")
+            argv = [str(source), "--output", str(output), "--commit", "0" * 40]
+            self.assertEqual(translator.main(argv), 0)
+            runtime = (Path(scratch) / "VendorRuntime.swift").read_text(encoding="utf-8")
+            self.assertIn(translator.RUNTIME_PREAMBLE_SHA256, runtime)
+            self.assertEqual(translator.main(argv + ["--check"]), 0)
+
     def test_runtime_count_is_int32(self):
         runtime = translator.runtime_source("v0.1", "abc123")
         self.assertIn("var count: Int32 { Int32(bytes.count) }", runtime)
         self.assertIn("func compareUnsigned(_ a: Int32, _ b: Int32) -> Int32", runtime)
 
+
+
+class ImportAndNestedClassTests(unittest.TestCase):
+    def test_import_lines_are_dropped(self):
+        output = translate(
+            "import java.io.DataInputStream\n"
+            "import tk.glucodata.drivers.sibionics.SibionicsChemicalSignal\n"
+            "private fun imported(value: Int): Int = value\n"
+        )
+        self.assertNotIn("import java.io", output)
+        self.assertNotIn("import tk.glucodata", output)
+        self.assertIn("func imported(_ value: Int32) -> Int32", output)
+
+    def test_nested_class_is_emitted_inside_its_owner(self):
+        output = translate(
+            "private class Outer(val value: Int) {\n"
+            "    private class Inner(private val step: Int) {\n"
+            "        var count = 0\n"
+            "        fun bump(): Int { count += step; return count }\n"
+            "    }\n"
+            "    fun empty(): Int = value\n"
+            "}\n"
+        )
+        self.assertIn("private final class Outer {", output)
+        self.assertIn("private final class Inner {", output)
+        self.assertIn("private let step: Int32", output)
+        self.assertIn("count &+= step", output)
+        self.assertIn("init(_ value: Int32)", output)
+
+
+class SnapshotShapeTests(unittest.TestCase):
+    def test_use_blocks_become_flat_statements(self):
+        output = translate(
+            "private fun snapshot(): ByteArray = ByteArrayOutputStream().use { bytes ->\n"
+            "    DataOutputStream(bytes).use { output ->\n"
+            "        output.writeInt(7)\n"
+            "    }\n"
+            "    bytes.toByteArray()\n"
+            "}\n"
+        )
+        self.assertIn("let bytes = ByteArrayOutputStream()", output)
+        self.assertIn("let output = DataOutputStream(bytes)", output)
+        self.assertIn("output.writeInt(7)", output)
+        self.assertIn("return bytes.toByteArray()", output)
+        self.assertNotIn(".use", output)
+
+    def test_run_catching_becomes_flat_and_keeps_returns(self):
+        output = translate(
+            "private fun restore(snapshot: ByteArray?): Boolean = runCatching {\n"
+            "    if (snapshot == null || snapshot.isEmpty()) return false\n"
+            "    DataInputStream(ByteArrayInputStream(snapshot)).use { input ->\n"
+            "        if (input.readInt() != 5) return false\n"
+            "        true\n"
+            "    }\n"
+            "}.getOrDefault(false)\n"
+        )
+        self.assertIn("func restore(_ snapshot: ByteBuffer?) -> Bool", output)
+        self.assertIn("if (snapshot == nil || snapshot!.isEmpty)", output)
+        self.assertIn("return false", output)
+        self.assertIn("return true", output)
+        self.assertNotIn("runCatching", output)
+
+    def test_data_output_stream_writes_are_big_endian_in_runtime(self):
+        runtime = translator.runtime_source("v0.2", "abc123")
+        self.assertIn("func writeInt(_ value: Int32)", runtime)
+        self.assertIn("UInt8(truncatingIfNeeded: bits >> 24)", runtime)
+        self.assertIn("func writeBoolean(_ value: Bool)", runtime)
+
+
+class LoweringTests(unittest.TestCase):
+    def test_subjectless_when_with_return_becomes_if_chain(self):
+        output = translate(
+            "private fun pick(x: Int): Int = when {\n"
+            "    x < 0 -> 1\n"
+            "    else -> return 0\n"
+            "}\n"
+        )
+        self.assertIn("if (x < 0) {", output)
+        self.assertIn("return 1", output)
+        self.assertIn("} else {", output)
+        self.assertIn("return 0", output)
+
+    def test_if_expression_assigns_through_a_let(self):
+        output = translate(
+            "private fun pick(x: Int): Int {\n"
+            "    val y = if (x > 0) 1 else 2\n"
+            "    return y\n"
+            "}\n"
+        )
+        self.assertIn("let y: Int32", output)
+        self.assertIn("if (x > 0) {", output)
+        self.assertIn("y = 1", output)
+        self.assertIn("y = 2", output)
+
+    def test_elvis_with_return_becomes_a_nil_check(self):
+        output = translate(
+            "private fun late(x: Int): Int? = if (x > 0) x else null\n"
+            "private fun use(x: Int): Int {\n"
+            "    val y = late(x) ?: return 3\n"
+            "    return y\n"
+            "}\n"
+        )
+        self.assertIn("let __elvis", output)
+        self.assertIn("== nil", output)
+        self.assertIn("return 3", output)
+
+    def test_compound_assignment_and_increment_wrap(self):
+        output = translate(
+            "private fun bump(x: Int): Int { var y = x; y += 1; y++; return y }\n"
+        )
+        self.assertEqual(output.count("y &+= 1"), 2)
+
+    def test_system_arraycopy_returns_the_shifted_array(self):
+        output = translate(
+            "private fun shift(a: FloatArray): FloatArray {\n"
+            "    System.arraycopy(a, 1, a, 0, a.lastIndex)\n"
+            "    return a\n"
+            "}\n"
+        )
+        self.assertIn("a = arraycopy(a, 1, 0, (Int32(a.count) &- 1))", output)
+
+    def test_mixed_numeric_arithmetic_is_promoted(self):
+        output = translate(
+            "private fun mix(x: Int, y: Float): Float = x + y\n"
+            "private fun mixWide(x: Int, y: Double): Double = x + y\n"
+        )
+        self.assertIn("Float(x) + y", output)
+        self.assertIn("Double(x) + y", output)
+
+    def test_until_and_step_become_a_stride(self):
+        output = translate(
+            "private fun total(): Int {\n"
+            "    var sum = 0\n"
+            "    for (i in 0 until 4 step 2) sum += i\n"
+            "    return sum\n"
+            "}\n"
+        )
+        self.assertIn("stride(from: Int32(0), to: Int32(4), by: Int(2))", output)
+
+    def test_infix_and_or_xor_are_parenthesised(self):
+        output = translate(
+            "private fun bits(x: Int): Int = x and 0x30\n"
+            "private fun flags(x: Int): Int = (x or 0x10) xor 1\n"
+        )
+        self.assertIn("(x & 0x30)", output)
+        self.assertIn("((x | 0x10)) ^ 1", output)
+
+    def test_long_hex_format_gets_a_64_bit_length_modifier(self):
+        output = translate(
+            "private fun fingerprint(hash: Long): String = \"%016x\".format(hash)\n"
+            "private fun intFingerprint(hash: Int): String = \"%08x\".format(hash)\n"
+        )
+        self.assertIn('String(format: "%016llx", hash)', output)
+        self.assertIn('String(format: "%08x", hash)', output)
+
+    def test_not_in_is_a_negated_contains(self):
+        output = translate(
+            "private fun outside(x: Int): Boolean = x !in 1..5\n"
+        )
+        self.assertIn("!((1 ... 5)).contains(x)", output)
+
+
+class ClassShapeTests(unittest.TestCase):
+    def test_private_set_and_nullable_member(self):
+        output = translate(
+            "private class Holder {\n"
+            "    var value: Int? = null\n"
+            "        private set\n"
+            "    fun read(): Int? = value\n"
+            "}\n"
+        )
+        self.assertIn("private(set) var value: Int32? = nil", output)
+        self.assertIn("func read() -> Int32?", output)
+
+    def test_default_constructor_argument(self):
+        output = translate("private class Holder(val seed: Int = 3)\n")
+        self.assertIn("init(_ seed: Int32 = 3)", output)
+
+    def test_local_function_is_emitted_and_callable(self):
+        output = translate(
+            "private fun outer(x: Int): Int {\n"
+            "    fun plusOne(v: Int): Int = v + 1\n"
+            "    return plusOne(x)\n"
+            "}\n"
+        )
+        self.assertIn("func plusOne(_ v: Int32) -> Int32", output)
+        self.assertIn("return plusOne(x)", output)
+
+    def test_callable_reference_in_for_each(self):
+        output = translate(
+            "private class Sink { fun put(value: Float) {} }\n"
+            "private fun emit(sink: Sink, values: FloatArray) { values.forEach(sink::put) }\n"
+        )
+        self.assertIn("values.forEach { it in sink.put(it) }", output)
+
+    def test_float_array_sum_and_indices(self):
+        output = translate(
+            "private fun total(values: FloatArray): Float {\n"
+            "    var sum = 0f\n"
+            "    for (i in values.indices) sum += values[i]\n"
+            "    return values.sum() + sum\n"
+            "}\n"
+        )
+        self.assertIn("(0 ..< Int32(values.count))", output)
+        self.assertIn("values.reduce(0, +)", output)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
