@@ -183,6 +183,72 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(decoded.lastIndex, state.lastIndex)
     }
 
+    /// The first release wrote no schema version and cannot gain one
+    /// retroactively. Its state must keep decoding, with the same defaults the
+    /// memberwise initializer would have chosen, instead of being deleted.
+    func testVersionlessStateDecodesWithDefaults() throws {
+        let state = makeState()
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try JSONEncoder().encode(state)) as? [String: Any]
+        )
+        object.removeValue(forKey: "schemaVersion")
+        object.removeValue(forKey: "journalFile")
+        object.removeValue(forKey: "autoResetDays")
+        object.removeValue(forKey: "variant")
+        object.removeValue(forKey: "sensitivity")
+
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoded = try XCTUnwrap(
+            SibionicsStateDecoder.decode([SibionicsState.rawStateKey: data])
+        )
+
+        XCTAssertEqual(decoded.schemaVersion, SibionicsState.currentSchemaVersion)
+        XCTAssertEqual(SibionicsState.currentSchemaVersion, 1)
+        XCTAssertEqual(decoded.identity, state.identity)
+        XCTAssertEqual(decoded.variant, state.identity.variant)
+        XCTAssertEqual(decoded.journalFile, SibionicsState.journalFile(forSerial: serial))
+        XCTAssertEqual(decoded.autoResetDays, SibionicsResetPolicy.defaultDays)
+        XCTAssertFalse(SibionicsResetPolicy.isEnabled(decoded.autoResetDays))
+        XCTAssertEqual(
+            decoded.sensitivity,
+            SibionicsSensitivity.sensitivityFor(
+                shortCode: state.identity.shortCode,
+                variant: state.identity.variant
+            )
+        )
+        XCTAssertEqual(decoded.lastIndex, state.lastIndex)
+        XCTAssertEqual(decoded.lastGlucoseMgdl, state.lastGlucoseMgdl)
+        XCTAssertEqual(decoded.pipeline, state.pipeline)
+    }
+
+    /// A state written by a later release must not be decoded into this
+    /// build's shape and then overwritten. Rejecting it leaves the stored bytes
+    /// untouched.
+    func testUnknownFutureSchemaIsRejectedSafely() throws {
+        let future = SibionicsState.currentSchemaVersion + 1
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try JSONEncoder().encode(makeState()))
+                as? [String: Any]
+        )
+        object["schemaVersion"] = future
+
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let raw: [String: Any] = [SibionicsState.rawStateKey: data]
+
+        XCTAssertNil(SibionicsStateDecoder.decode(raw))
+        XCTAssertNotNil(raw[SibionicsState.rawStateKey], "the rejected bytes are not rewritten")
+        XCTAssertNil(SibionicsCGMManager(rawState: raw))
+
+        // A version below the first release is not a shape this build wrote
+        // either.
+        object["schemaVersion"] = 0
+        XCTAssertNil(
+            SibionicsStateDecoder.decode([
+                SibionicsState.rawStateKey: try JSONSerialization.data(withJSONObject: object),
+            ])
+        )
+    }
+
     func testCorruptStateReturnsNil() throws {
         XCTAssertNil(SibionicsStateDecoder.decode([:]))
         XCTAssertNil(

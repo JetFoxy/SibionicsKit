@@ -5,6 +5,11 @@ import SibionicsCore
 /// Everything the kit must survive a relaunch with, stored as one JSON blob in
 /// the CGM manager's LoopKit `rawState`.
 ///
+/// `schemaVersion` is the shape of this blob, not the sensor's protocol. A state
+/// written by a later build carries a higher number and is rejected instead of
+/// being decoded into the older shape and overwritten; a state from the first
+/// release carries no number and decodes with the defaults below.
+///
 /// `pipeline` is the Task 14 snapshot and is only meaningful with the
 /// `sensitivity` it was taken at (the stock core bakes sensitivity into its
 /// state), so the initializer takes them as one snapshot value. `journalFile` is
@@ -12,6 +17,16 @@ import SibionicsCore
 /// sensor serial is not part of that name; it is hashed because `rawState`
 /// values travel with backups.
 public struct SibionicsState: Codable, Equatable {
+    /// The newest schema this build writes and reads.
+    ///
+    /// A state written by a later release carries a higher number and is
+    /// rejected as a whole instead of being decoded into a shape this build
+    /// would then overwrite. Every field added after the first release is
+    /// optional in the decoder and defaults here, so a versionless state (the
+    /// first release wrote no version) still decodes and is not lost.
+    public static let currentSchemaVersion = 1
+
+    public var schemaVersion: Int
     public var identity: SibionicsIdentity
     public var variant: SibionicsVariant
     public var protocolMode: SibionicsProtocolMode
@@ -62,8 +77,8 @@ public struct SibionicsState: Codable, Equatable {
     /// - Parameters:
     ///   - variant: defaults to `identity.variant`; the two are kept equal.
     ///   - journalFile: defaults to ``journalFile(forSerial:)`` of the identity.
-    ///   - autoResetDays: defaults to the variant's policy value (`22` for
-    ///     SIBIONICS2, the disabled sentinel for every other variant).
+    ///   - autoResetDays: defaults to ``SibionicsResetPolicy/defaultDays`` for
+    ///     SIBIONICS2, the disabled sentinel for every other variant.
     ///   - pipeline: when present, its own `sensitivity` is the state's
     ///     sensitivity, because the snapshot bytes are only meaningful at the
     ///     value they were produced with. The `sensitivity` argument is used
@@ -89,6 +104,7 @@ public struct SibionicsState: Codable, Equatable {
         pipeline: SibionicsPipelineSnapshot? = nil
     ) {
         let resolvedVariant = variant ?? identity.variant
+        self.schemaVersion = Self.currentSchemaVersion
         self.identity = identity
         self.variant = resolvedVariant
         self.protocolMode = protocolMode
@@ -116,6 +132,127 @@ public struct SibionicsState: Codable, Equatable {
         self.lastResetResult = lastResetResult
         self.migratedFromLegacy = migratedFromLegacy
         self.pipeline = pipeline?.data
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case identity
+        case variant
+        case protocolMode
+        case sensitivity
+        case address
+        case sessionStart
+        case sessionStartVerified
+        case lastIndex
+        case lastGlucoseMgdl
+        case lastReadingAt
+        case journalFile
+        case autoResetDays
+        case postponedUntil
+        case lastReminderAt
+        case lastResetAt
+        case lastResetResult
+        case migratedFromLegacy
+        case legacyNoticeAcknowledgedEpoch
+        case upgradeNoticeEventEpoch
+        case historyReplayCompleted
+        case pipeline
+    }
+
+    /// Decodes a state written by any released build.
+    ///
+    /// - The schema version defaults to `1` when absent; that is the shape the
+    ///   first release wrote, and it carried every field this initializer can
+    ///   default.
+    /// - A version newer than ``currentSchemaVersion`` is rejected, so a state a
+    ///   later release wrote is never silently down-converted and overwritten.
+    /// - Only `identity` is required. Every other field falls back to the same
+    ///   value the memberwise initializer would have chosen, so a release that
+    ///   adds a field cannot make an existing user's sensor undecodable.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let version = try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
+            ?? Self.currentSchemaVersion
+        guard version >= 1, version <= Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .schemaVersion,
+                in: container,
+                debugDescription: "SibionicsState schema \(version) is not supported by this build"
+            )
+        }
+        guard let identity = try container.decodeIfPresent(
+            SibionicsIdentity.self,
+            forKey: .identity
+        ) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.identity,
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "SibionicsState has no sensor identity"
+                )
+            )
+        }
+
+        let variant = try container.decodeIfPresent(SibionicsVariant.self, forKey: .variant)
+            ?? identity.variant
+        self.schemaVersion = version
+        self.identity = identity
+        self.variant = variant
+        self.protocolMode = try container.decodeIfPresent(
+            SibionicsProtocolMode.self,
+            forKey: .protocolMode
+        ) ?? .unknown
+        self.sensitivity = try container.decodeIfPresent(Float.self, forKey: .sensitivity)
+            ?? SibionicsSensitivity.sensitivityFor(
+                shortCode: identity.shortCode,
+                variant: variant,
+                probeCode: identity.probeCode
+            )
+        self.address = try container.decodeIfPresent([UInt8].self, forKey: .address)
+        self.sessionStart = try container.decodeIfPresent(Date.self, forKey: .sessionStart)
+        self.sessionStartVerified = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .sessionStartVerified
+        ) ?? false
+        self.lastIndex = try container.decodeIfPresent(Int.self, forKey: .lastIndex)
+        let glucose = try container.decodeIfPresent(Float.self, forKey: .lastGlucoseMgdl)
+        let readingAt = try container.decodeIfPresent(Date.self, forKey: .lastReadingAt)
+        if let glucose, let readingAt {
+            self.lastGlucoseMgdl = glucose
+            self.lastReadingAt = readingAt
+        } else {
+            self.lastGlucoseMgdl = nil
+            self.lastReadingAt = nil
+        }
+        self.journalFile = try container.decodeIfPresent(String.self, forKey: .journalFile)
+            ?? Self.journalFile(forSerial: identity.serial)
+        self.autoResetDays = try container.decodeIfPresent(Int.self, forKey: .autoResetDays)
+            ?? SibionicsResetPolicy.normalizedDays(
+                variant: variant,
+                persistedDays: SibionicsResetPolicy.defaultDays,
+                hasPersistedSetting: false
+            )
+        self.postponedUntil = try container.decodeIfPresent(Date.self, forKey: .postponedUntil)
+        self.lastReminderAt = try container.decodeIfPresent(Date.self, forKey: .lastReminderAt)
+        self.lastResetAt = try container.decodeIfPresent(Date.self, forKey: .lastResetAt)
+        self.lastResetResult = try container.decodeIfPresent(String.self, forKey: .lastResetResult)
+        self.migratedFromLegacy = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .migratedFromLegacy
+        )
+        self.legacyNoticeAcknowledgedEpoch = try container.decodeIfPresent(
+            String.self,
+            forKey: .legacyNoticeAcknowledgedEpoch
+        )
+        self.upgradeNoticeEventEpoch = try container.decodeIfPresent(
+            String.self,
+            forKey: .upgradeNoticeEventEpoch
+        )
+        self.historyReplayCompleted = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .historyReplayCompleted
+        )
+        self.pipeline = try container.decodeIfPresent(Data.self, forKey: .pipeline)
     }
 
     /// The stable journal file name for one sensor.
