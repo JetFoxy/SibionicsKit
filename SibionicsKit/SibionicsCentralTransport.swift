@@ -176,6 +176,7 @@ public final class SibionicsCentralTransport: NSObject {
     private var suppressedTeardown: UUID?
     private var connectWatchdog: DispatchWorkItem?
     private var pendingConnect: DispatchWorkItem?
+    private var centralPoweredOn = false
 
     /// - Parameters:
     ///   - restoreIdentifier: stable per sensor; see
@@ -219,7 +220,7 @@ public final class SibionicsCentralTransport: NSObject {
                 // The state callback has not arrived yet; it resumes the attempt.
                 break
             default:
-                self.emit(.centralStateChanged(false))
+                self.reportCentralState(false)
             }
         }
     }
@@ -383,7 +384,7 @@ public final class SibionicsCentralTransport: NSObject {
         guard wantsConnection else { return }
         guard central.state == .poweredOn else {
             if central.state != .unknown {
-                emit(.centralStateChanged(false))
+                reportCentralState(false)
             }
             return
         }
@@ -523,6 +524,14 @@ public final class SibionicsCentralTransport: NSObject {
         onEvent(event)
     }
 
+    /// Publish power transitions once. A repeated `poweredOn` from CoreBluetooth
+    /// must not republish `.scanning` over a live session.
+    private func reportCentralState(_ on: Bool) {
+        guard on != centralPoweredOn else { return }
+        centralPoweredOn = on
+        emit(.centralStateChanged(on))
+    }
+
     private static func restorationOptions(identifier: String) -> String? {
         let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
         guard modes?.contains("bluetooth-central") == true else { return nil }
@@ -545,7 +554,7 @@ extension SibionicsCentralTransport: CBCentralManagerDelegate {
 
         switch central.state {
         case .poweredOn:
-            emit(.centralStateChanged(true))
+            reportCentralState(true)
             resumeAfterRestore()
 
         case .unknown:
@@ -561,7 +570,7 @@ extension SibionicsCentralTransport: CBCentralManagerDelegate {
                 clearConnectionState()
                 central.cancelPeripheralConnection(current)
             }
-            emit(.centralStateChanged(false))
+            reportCentralState(false)
         }
     }
 
