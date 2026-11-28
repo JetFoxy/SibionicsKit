@@ -152,6 +152,64 @@ final class SibionicsIdentityTests: XCTestCase {
         XCTAssertNil(SibionicsQR.identity(raw: framed, variant: .eu, bleName: ""))
     }
 
+    /// A typed bare serial must produce the identity a scan of the same label
+    /// produces. The serial is not the identity: the label's window and short code
+    /// are, and the short code carries the sensitivity token.
+    func testTypedSerialMatchesScannedIdentity() {
+        let scannedQR = qr(serial: Fixture.pSerial)
+
+        for variant in SibionicsVariant.allCases {
+            let scanned = SibionicsQR.identity(raw: scannedQR, variant: variant, bleName: "")
+            let typed = SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: variant)
+
+            XCTAssertEqual(typed?.serial, scanned?.serial, "\(variant) display window")
+            XCTAssertEqual(typed?.shortCode, scanned?.shortCode, "\(variant) short code")
+            XCTAssertEqual(typed?.variant, variant)
+            XCTAssertEqual(typed?.batch, "")
+            XCTAssertNil(typed?.probeCode)
+            XCTAssertEqual(
+                SibionicsSensitivity.sensitivityFor(
+                    shortCode: typed?.shortCode,
+                    variant: variant
+                ),
+                SibionicsSensitivity.sensitivityFor(
+                    shortCode: scanned?.shortCode,
+                    variant: variant
+                ),
+                "\(variant) sensitivity"
+            )
+        }
+
+        // The exact windows, so the equality above cannot hold by both sides
+        // taking the same wrong branch.
+        XCTAssertEqual(
+            SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .eu)?.serial,
+            "567890ABCD1"
+        )
+        XCTAssertEqual(
+            SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .eu)?.shortCode,
+            "567890AB"
+        )
+        XCTAssertEqual(
+            SibionicsQR.identity(fromSerial: Fixture.pSerial, variant: .sibionics2)?.serial,
+            "4567890ABCD"
+        )
+
+        // The raw-payload path is what took the wrong branch: the serial itself
+        // became the display name and its first eight characters the short code.
+        XCTAssertEqual(
+            SibionicsQR.identity(raw: Fixture.pSerial, variant: .eu, bleName: "")?.shortCode,
+            "P1234567"
+        )
+
+        // A value that cannot fill the window or has no letters/digits mix is not a
+        // label serial.
+        XCTAssertNil(SibionicsQR.identity(fromSerial: "P225000000", variant: .eu))
+        XCTAssertNil(SibionicsQR.identity(fromSerial: "1234567890123456", variant: .eu))
+        XCTAssertNil(SibionicsQR.identity(fromSerial: "LT4TEST0001", variant: .eu))
+        XCTAssertNil(SibionicsQR.identity(fromSerial: "", variant: .eu))
+    }
+
     func testLegacyPlainSerialSegmentIsAccepted() {
         let plain = "TEST0000000001"
         let parsed = SibionicsQR.parse(plain)

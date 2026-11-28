@@ -230,11 +230,11 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     /// Accept a typed or pasted code when the camera cannot be used.
     ///
     /// The full GS1 string is handled exactly like a scanned one. The label also
-    /// prints the serial on its own, so a bare 10-20 character alphanumeric
-    /// serial is accepted too; that is the only extra shape a label offers, and
-    /// it still goes through ``SibionicsQR/identity(raw:variant:bleName:)`` and
-    /// lands on the same review step. Pairing therefore never depends on the
-    /// camera.
+    /// prints the serial on its own, so a bare serial is accepted too; it goes
+    /// through ``SibionicsQR/identity(fromSerial:variant:)``, which derives the
+    /// same display window and short code a scan of the same label derives, so the
+    /// paired sensor has the same identity, journal file, restore identifier and
+    /// sensitivity either way. Pairing therefore never depends on the camera.
     @discardableResult
     public func submitManualEntry(_ raw: String) -> Bool {
         intake(raw, allowPlainSerial: true)
@@ -254,7 +254,8 @@ public final class SibionicsSettingsViewModel: ObservableObject {
             return true
         }
 
-        if allowPlainSerial, let identity = Self.plainSerialIdentity(raw, variant: selectedVariant) {
+        if allowPlainSerial,
+           let identity = SibionicsQR.identity(fromSerial: raw, variant: selectedVariant) {
             accept(identity)
             return true
         }
@@ -267,24 +268,6 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         self.identity = identity
         errorMessage = nil
         step = .review(identity)
-    }
-
-    /// A bare serial as printed on the label: letters and digits only, at least
-    /// one of each (every label's serial mixes them), the length range
-    /// ``SibionicsQR`` treats as a serial, and not a GS1 field prefix typed
-    /// without the rest of its element string.
-    private static func plainSerialIdentity(
-        _ raw: String,
-        variant: SibionicsVariant
-    ) -> SibionicsIdentity? {
-        let serial = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (10...20).contains(serial.count),
-              serial.allSatisfy({ $0.isLetter || $0.isNumber }),
-              serial.contains(where: \.isLetter),
-              serial.contains(where: \.isNumber),
-              !serial.hasPrefix("01")
-        else { return nil }
-        return SibionicsQR.identity(raw: serial, variant: variant, bleName: "")
     }
 
     private static func rejectedQRMessage(for raw: String) -> String {

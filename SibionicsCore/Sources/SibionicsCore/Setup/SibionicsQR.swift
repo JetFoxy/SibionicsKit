@@ -82,6 +82,54 @@ public enum SibionicsQR {
         )
     }
 
+    /// The identity a scan would derive, from a bare serial typed off the label.
+    ///
+    /// A GS1 label prints the AI (21) serial on its own as well as inside the
+    /// element string. The scanner's identity is not the serial: it is the
+    /// eleven-character window the native name ends with, and the eight-character
+    /// short code that leads that window is where the sensitivity token lives.
+    /// Feeding the serial through ``identity(raw:variant:bleName:)`` instead
+    /// returns the serial as the display name and its first eight characters as
+    /// the short code, which is not the sensitivity the same sensor pairs with.
+    ///
+    /// - The GS1 variants take the window from the serial's last eleven
+    ///   characters, which is what the native-name slice reduces to for every
+    ///   label layout: the window never reaches further back than the serial.
+    /// - SIBIONICS2 keeps its structured V120 calibration serial: Kotlin builds
+    ///   the native name as `"1"` followed by the first sixteen characters of the
+    ///   P-form serial without its check character, and takes the window from
+    ///   that.
+    ///
+    /// Returns nil when the value cannot be a label serial (fewer than fifteen
+    /// characters cannot fill the window, and a serial mixes letters and digits),
+    /// so a typed value that a scan would accept can never silently take a
+    /// different identity than the scan of the same label.
+    public static func identity(fromSerial serial: String, variant: SibionicsVariant) -> SibionicsIdentity? {
+        let normalized = normalizeBleName(serial)
+        guard (15...20).contains(normalized.count),
+              normalized.contains(where: { $0.isLetter }),
+              normalized.contains(where: { $0.isNumber }),
+              !normalized.hasPrefix("01")
+        else { return nil }
+
+        let window: String
+        if variant == .sibionics2, normalized.count >= 16, normalized.hasPrefix("P") {
+            let calibrationSerial = String(normalized.prefix(16))
+            window = String(("1" + calibrationSerial.dropLast()).suffix(11))
+        } else {
+            window = String(normalized.suffix(11))
+        }
+        guard window.count == 11 else { return nil }
+
+        return SibionicsIdentity(
+            serial: window,
+            batch: "",
+            shortCode: String(window.prefix(8)),
+            probeCode: nil,
+            variant: variant
+        )
+    }
+
     // MARK: - Strict GS1
 
     private static func parseStrict(_ raw: String) -> StrictResult {

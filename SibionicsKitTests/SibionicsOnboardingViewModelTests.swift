@@ -224,15 +224,24 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.pair())
         XCTAssertNotNil(viewModel.manager)
 
-        // The label also prints the serial on its own, so a bare serial works.
+        // The label also prints the serial on its own, so a bare serial works and
+        // yields the identity a scan of the same label yields (the display window,
+        // not the raw serial).
         let serialEntry = makeViewModel(store: MemoryStore())
         serialEntry.selectVariant(.eu)
         serialEntry.beginScanning()
-        XCTAssertTrue(serialEntry.submitManualEntry("  LT4TEST0001 \n"))
+
+        // A value that is not a label serial is still refused.
+        XCTAssertFalse(serialEntry.submitManualEntry("P225000000"))
+        XCTAssertFalse(serialEntry.submitManualEntry("1234567890123456"))
+        XCTAssertEqual(serialEntry.step, .scanQR)
+
+        XCTAssertTrue(serialEntry.submitManualEntry("  P1234567890ABCD1 \n"))
         guard case let .review(bare) = serialEntry.step else {
             return XCTFail("a typed serial must advance to identity review")
         }
-        XCTAssertEqual(bare.serial, "LT4TEST0001")
+        XCTAssertEqual(bare.serial, "567890ABCD1")
+        XCTAssertEqual(bare.shortCode, "567890AB")
         XCTAssertEqual(bare.variant, .eu)
     }
 
