@@ -484,7 +484,6 @@ public extension SibionicsSettingsViewModel {
     var sensorRows: [SettingsRow] {
         guard let manager else { return [] }
         let state = manager.currentState
-        let hashed = SibionicsLogger.identifier(state.identity.serial)
         return [
             SettingsRow(
                 id: "settings.sensor.model",
@@ -497,13 +496,12 @@ public extension SibionicsSettingsViewModel {
                 value: .text(Self.protocolText(state.protocolMode))
             ),
             SettingsRow(
-                id: "settings.sensor.id",
-                title: SibionicsUILocalized.string("settings.sensor.id", fallback: "Sensor ID"),
-                value: .text(hashed),
-                footnote: SibionicsUILocalized.string(
-                    "settings.sensor.id.footnote",
-                    fallback: "Hashed identifier. The sensor serial is never displayed."
-                )
+                id: "settings.sensor.serial",
+                title: SibionicsUILocalized.string("settings.sensor.serial", fallback: "Sensor serial"),
+                // The owner's own sensor: the serial is what support, warranty
+                // and the applicator label need. Diagnostics and logs keep only
+                // the hashed identifier (R69).
+                value: .text(state.identity.serial)
             ),
             SettingsRow(
                 id: "settings.sensor.shortCode",

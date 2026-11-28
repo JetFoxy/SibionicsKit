@@ -274,7 +274,7 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
 
     // MARK: - Identity hygiene and the UI bundle
 
-    func testSettingsNeverShowSerialOrBLEAddress() throws {
+    func testSettingsShowsSerialButDiagnosticsHashIt() throws {
         let viewModel = makeViewModel(makeManager(
             variant: .sibionics2,
             autoResetDays: SibionicsResetPolicy.enabledDays,
@@ -282,13 +282,20 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
             sessionStartVerified: true
         ))
 
-        let idRow = try XCTUnwrap(row("settings.sensor.id", in: viewModel.sensorRows))
-        XCTAssertEqual(idRow.value, .text(SibionicsLogger.identifier(serial)))
+        let serialRow = try XCTUnwrap(row("settings.sensor.serial", in: viewModel.sensorRows))
+        XCTAssertEqual(serialRow.value, .text(serial))
+        XCTAssertEqual(serialRow.title, "Sensor serial")
 
-        let shown = allText(in: viewModel)
-        XCTAssertFalse(shown.contains(serial))
-        XCTAssertFalse(shown.contains("AA:BB:CC:DD:EE:FF"))
-        XCTAssertTrue(shown.contains(SibionicsLogger.identifier(serial)))
+        // The BLE address is never shown, not even to the owner.
+        XCTAssertFalse(allText(in: viewModel).contains("AA:BB:CC:DD:EE:FF"))
+
+        // Diagnostics and the share text keep the hashed identifier only.
+        SibionicsLogger.clear()
+        SibionicsLogger.info("reading for \(serial) at AA:BB:CC:DD:EE:FF")
+        let diagnostics = viewModel.diagnosticsText
+        XCTAssertFalse(diagnostics.contains(serial))
+        XCTAssertFalse(diagnostics.contains("AA:BB:CC:DD:EE:FF"))
+        XCTAssertTrue(diagnostics.contains(SibionicsLogger.identifier(serial)))
     }
 
     func testUIStringsResolveFromTheUIFrameworkBundle() {

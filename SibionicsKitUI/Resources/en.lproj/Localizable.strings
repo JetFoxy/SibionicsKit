@@ -12,8 +12,7 @@
 "settings.section.sensor" = "Sensor";
 "settings.sensor.model" = "Model";
 "settings.sensor.protocol" = "Protocol";
-"settings.sensor.id" = "Sensor ID";
-"settings.sensor.id.footnote" = "Hashed identifier. The sensor serial is never displayed.";
+"settings.sensor.serial" = "Sensor serial";
 "settings.sensor.shortCode" = "Short code";
 "settings.protocol.unknown" = "Not identified";
 "settings.protocol.chinese" = "Chinese";
