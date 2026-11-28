@@ -188,11 +188,21 @@ class SnapshotShapeTests(unittest.TestCase):
         self.assertIn("return true", output)
         self.assertNotIn("runCatching", output)
 
-    def test_data_output_stream_writes_are_big_endian_in_runtime(self):
-        runtime = translator.runtime_source("v0.2", "abc123")
-        self.assertIn("func writeInt(_ value: Int32)", runtime)
-        self.assertIn("UInt8(truncatingIfNeeded: bits >> 24)", runtime)
-        self.assertIn("func writeBoolean(_ value: Bool)", runtime)
+    def test_error_inside_run_catching_is_rejected(self):
+        with self.assertRaises(translator.TranslationError) as caught:
+            translate(
+                "private fun restore(value: Int): Boolean = runCatching {\n"
+                "    if (value < 0) error(\"bad\")\n"
+                "    true\n"
+                "}.getOrDefault(false)\n"
+            )
+        self.assertIn("inside runCatching", str(caught.exception))
+
+    def test_data_input_stream_reads_underflow_to_a_sentinel(self):
+        runtime = translator.runtime_source("v0.3", "abc123")
+        self.assertIn("private var underflow = false", runtime)
+        self.assertIn("guard canRead(4) else", runtime)
+        self.assertIn("if underflow { return -1 }", runtime)
 
 
 class LoweringTests(unittest.TestCase):
@@ -331,6 +341,115 @@ class ClassShapeTests(unittest.TestCase):
         )
         self.assertIn("(0 ..< Int32(values.count))", output)
         self.assertIn("values.reduce(0, +)", output)
+
+class UnsupportedConstructTests(unittest.TestCase):
+    def test_safe_call_is_rejected(self):
+        with self.assertRaises(translator.TranslationError) as caught:
+            translate(
+                "private fun safe(text: String?): Int? = text?.length\n"
+            )
+        self.assertIn("safe call", str(caught.exception))
+
+
+class NumericRuleTests(unittest.TestCase):
+    def test_shift_counts_are_masked_like_the_jvm(self):
+        output = translate(
+            "private fun intShifts(x: Int): Int = (x shl 33) + (x shr 40) + (x ushr 65)\n"
+            "private fun longShifts(y: Long): Long = (y shl 70) + (y shr 71) + (y ushr 72)\n"
+        )
+        self.assertIn("x << (33 & 31)", output)
+        self.assertIn("x >> (40 & 31)", output)
+        self.assertIn("UInt32((65 & 31))", output)
+        self.assertIn("y << (70 & 63)", output)
+        self.assertIn("y >> (71 & 63)", output)
+        self.assertIn("UInt64((72 & 63))", output)
+
+    def test_method_shift_counts_are_masked(self):
+        output = translate(
+            "private fun shifts(x: Int): Int = x.shl(35) + x.shr(36) + x.ushr(37)\n"
+        )
+        self.assertIn("x << (35 & 31)", output)
+        self.assertIn("x >> (36 & 31)", output)
+        self.assertIn("UInt32((37 & 31))", output)
+
+    def test_raw_bits_round_trip(self):
+        output = translate(
+            "private fun floatBits(value: Float): Int = value.toRawBits()\n"
+            "private fun floatFromBits(bits: Int): Float = Float.fromBits(bits)\n"
+            "private fun doubleBits(value: Double): Long = value.toRawBits()\n"
+            "private fun doubleFromBits(bits: Long): Double = Double.fromBits(bits)\n"
+        )
+        self.assertIn("Int32(bitPattern: (value).bitPattern)", output)
+        self.assertIn("Float(bitPattern: UInt32(bitPattern: bits))", output)
+        self.assertIn("Int64(bitPattern: (value).bitPattern)", output)
+        self.assertIn("Double(bitPattern: UInt64(bitPattern: bits))", output)
+
+
+class CollectionRuleTests(unittest.TestCase):
+    def test_take_if(self):
+        output = translate(
+            "private fun positive(x: Int): Int? = x.takeIf { it > 0 }\n"
+        )
+        self.assertIn("takeIf(x) { it in it > 0 }", output)
+
+    def test_coerce_at_least_and_at_most(self):
+        output = translate(
+            "private fun clamp(x: Int): Int = x.coerceAtLeast(1).coerceAtMost(9)\n"
+        )
+        self.assertIn("Swift.max(x, 1)", output)
+        self.assertIn("Swift.min(", output)
+
+    def test_substring(self):
+        output = translate(
+            "private fun prefix(text: String): String = text.substring(1, 3)\n"
+        )
+        self.assertIn("substring(text, 1, 3)", output)
+
+    def test_copy_of_range(self):
+        output = translate(
+            "private fun middle(bytes: ByteArray): ByteArray = bytes.copyOfRange(1, 3)\n"
+        )
+        self.assertIn("bytes.copyOfRange(1, 3)", output)
+
+    def test_indexed_array_initializers(self):
+        output = translate(
+            "private fun bytes(n: Int): ByteArray = ByteArray(n) { i -> i.toByte() }\n"
+            "private fun floats(n: Int): FloatArray = FloatArray(n) { i -> i.toFloat() }\n"
+        )
+        self.assertIn("ByteBuffer(count: n) { i in UInt8(truncatingIfNeeded: i) }", output)
+        self.assertIn("floatArray(n) { i in Float(i) }", output)
+
+    def test_stream_readers_keep_their_java_shape(self):
+        output = translate(
+            "private fun read(snapshot: ByteArray): Float {\n"
+            "    val input = DataInputStream(ByteArrayInputStream(snapshot))\n"
+            "    val flag = input.readBoolean()\n"
+            "    val available = input.available()\n"
+            "    input.readFully(ByteArray(2))\n"
+            "    return if (flag && available > 0) input.readFloat() else 0f\n"
+            "}\n"
+        )
+        self.assertIn("DataInputStream(ByteArrayInputStream(snapshot))", output)
+        self.assertIn("input.readBoolean()", output)
+        self.assertIn("input.available()", output)
+        self.assertIn("input.readFully(ByteBuffer(count: 2))", output)
+        self.assertIn("input.readFloat()", output)
+
+
+class DeferredInitializerTests(unittest.TestCase):
+    def test_member_initializers_are_evaluated_into_locals(self):
+        output = translate(
+            "private class Holder(seed: Int) {\n"
+            "    val step: Float = seed.toFloat()\n"
+            "    val twice: Float = step * 2f\n"
+            "}\n"
+        )
+        self.assertIn("let __v_step: Float", output)
+        self.assertIn("let __v_twice: Float", output)
+        self.assertIn("__v_twice = __v_step * 2", output)
+        self.assertIn("self.step = __v_step", output)
+        self.assertIn("self.twice = __v_twice", output)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

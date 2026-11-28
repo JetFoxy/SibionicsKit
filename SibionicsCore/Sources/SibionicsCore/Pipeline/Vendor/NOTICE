@@ -26,7 +26,7 @@ vendor-derived code.
 
 ## Generated outputs
 
-Produced by `Scripts/port-vendor-cores.py` version **v0.2**. Every generated file
+Produced by `Scripts/port-vendor-cores.py` version **v0.3**. Every generated file
 carries its source path, source commit, source SHA-256 and the translator version in
 its header; `--check` regenerates into a temporary directory and diffs.
 
@@ -44,6 +44,16 @@ The files are never hand-edited.
 `Float` stays `Float` (`f32()` truncation), Kotlin `Int`/`Long` become wrapping
 `Int32`/`Int64`, `Long.toInt()` truncates, `Double/Float.toInt()` clamps,
 `Integer.compareUnsigned` compares the `UInt32` bit patterns, and `exp`/`pow` come from
-Foundation. Parity is identical after the algorithm's own rounding, with `1e-6`
-relative tolerance on intermediates; it is not claimed bit-exact against Kotlin across
-libm implementations.
+Foundation. Kotlin shift counts are masked to 5 bits for `Int` and 6 for `Long`, and
+the emitted Swift masks the same way (`shl`/`shr`/`ushr`), because Swift is not
+JVM-masked on overshift. Parity is identical after the algorithm's own rounding, with
+`1e-6` relative tolerance on intermediates; it is not claimed bit-exact against Kotlin
+across libm implementations.
+
+Kotlin safe calls (`?.`) are rejected by the translator rather than lowered to a
+force-unwrap, so a nil result can never silently become a trap. Explicit
+`error`/`require`/`check` inside a `runCatching` block are rejected too: Kotlin would
+catch the throw and yield the `getOrDefault` sentinel, and a flattened Swift block has
+no exception to catch. `DataInputStream` reads are total: a read past the end sets an
+underflow flag and makes `available()` return a negative sentinel, so a truncated
+snapshot makes the generated restore return `false` instead of trapping.

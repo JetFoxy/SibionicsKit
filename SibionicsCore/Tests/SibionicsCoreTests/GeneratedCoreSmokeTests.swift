@@ -120,4 +120,39 @@ final class GeneratedCoreSmokeTests: XCTestCase {
         XCTAssertFalse(other.restore(snapshot))
         XCTAssertFalse(other.restore(nil))
     }
+
+    func testSnapshotPrefixMatchesJavaDataOutputStreamLayout() {
+        // Java DataOutputStream writes big-endian: magic "SIB3", version 3,
+        // decodedSensitivity 1.27 (0x3FA28F5C), then the initial operating
+        // sensitivity 1.27 * 0.92 = 1.1684 (0x3F958E22).
+        let core = SibionicsExactV115GCore(1.27)
+        let prefix = Array(core.snapshot().bytes.prefix(16))
+        XCTAssertEqual(
+            prefix,
+            [
+                0x53, 0x49, 0x42, 0x33,
+                0x00, 0x00, 0x00, 0x03,
+                0x3F, 0xA2, 0x8F, 0x5C,
+                0x3F, 0x95, 0x8E, 0x22,
+            ]
+        )
+    }
+
+    func testV115GCoreRejectsATruncatedSnapshotWithoutTrapping() {
+        let core = SibionicsExactV115GCore(1.27)
+        for offset in 0..<20 {
+            _ = core.process(Self.raws[offset], Self.temperatures[offset], Int32(offset + 1))
+        }
+        let snapshot = core.snapshot()
+
+        // Valid magic/version/sensitivity, then no body at all: every field read
+        // underflows and the clip-size guard returns false.
+        let headerOnly = ByteBuffer(Array(snapshot.bytes.prefix(16)))
+        XCTAssertFalse(SibionicsExactV115GCore(1.27).restore(headerOnly))
+
+        // A complete header and clip-size, then a short clip body: readFully must
+        // underflow into the available() sentinel, not index past the array.
+        let shortBody = ByteBuffer(Array(snapshot.bytes.dropLast(10)))
+        XCTAssertFalse(SibionicsExactV115GCore(1.27).restore(shortBody))
+    }
 }

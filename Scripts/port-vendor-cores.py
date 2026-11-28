@@ -37,6 +37,9 @@ Numeric contract (docs/superpowers/specs/2026-11-28-sibionicskit-design.md):
   Integer.compareUnsigned -> compareUnsigned(...) (UInt32 bit-pattern compare)
   kotlin.math.exp/abs/max/min -> Foundation.exp / Swift abs / Swift.max / Swift.min
   kotlin.math.pow(x, y) / x.pow(y) -> Foundation.pow(...) (Float stays Float)
+  Kotlin shifts mask the count to the operand width (`shl`/`shr`/`ushr` use
+  `& 31` for Int and `& 63` for Long); the emitted Swift masks the same way,
+  because Swift's fixed-width shift is not JVM-masked on overshift.
   Kotlin source parens are preserved verbatim, because grouping decides the result
   of the wrapping integer arithmetic and the Float truncations.
   ByteArray             -> ByteBuffer (heap buffer, reference semantics: the
@@ -65,12 +68,22 @@ The hand-written cores use constructs the generated clip does not:
   * `use { }`, `runCatching { }` and `getOrDefault` are inlined as statements. Kotlin's
     inline lambdas allow non-local `return`; Swift closures do not, so the block is
     flattened into the enclosing function and its `return`s keep their meaning.
+    An explicit `error`/`require`/`check` inside `runCatching` is rejected: Kotlin
+    would catch it and produce the `getOrDefault` sentinel, but a flattened Swift
+    block has no exception to catch. Keep such throws outside transparent blocks.
+    The `DataInputStream` readers are total: reading past the end sets an internal
+    underflow flag and makes `available()` return a negative sentinel, so the
+    generated `available() != 0` guard returns the restore default instead of
+    trapping. Other exception sources inside a `runCatching` block are not caught.
   * value-position `if`/`when`/`?: return` are lowered to `if`/`switch` statements
     with a declared target; a subject-less `when` becomes an `if` chain.
   * `FloatArray` becomes `[Float]` via the runtime `floatArray(...)` constructors,
     `System.arraycopy` a self-copy `arraycopy(...)`, and `until`/`step` a `stride`.
   * `?:`, `?.`, `!in`, `++`/`--`, compound assignments, local functions, callable
     references (`f::m`), `and`/`or`/`xor`/`shl`/`shr`/`ushr` are translated.
+    `?.` itself is rejected: it is only valid after a null check in Kotlin, and
+    lowering it to a plain member call would silently turn a nil result into a
+    force-unwrap. Restructure the source with an explicit null check instead.
 
 Declarations named in RUNTIME_SKIP are the shared helper preamble. They are skipped
 by name and provided by VendorRuntime.swift, which this script also emits next to
@@ -102,7 +115,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-TRANSLATOR_VERSION = "v0.2"
+TRANSLATOR_VERSION = "v0.3"
 RUNTIME_FILENAME = "VendorRuntime.swift"
 
 # ---------------------------------------------------------------------------
@@ -879,20 +892,11 @@ class Parser:
                 else:
                     expr = ("member", expr, name)
             elif self.at("?") and self.peek(1).text == ".":
-                # `?.` safe call: only valid where the receiver is already
-                # proven non-null (Kotlin smart casts); emitted as a plain call.
-                self.next()
-                self.expect(".")
-                name = self.expect_ident()
-                if self.at("("):
-                    args = self.parse_arguments()
-                    if self.at("{"):
-                        args = args + [self.parse_lambda()]
-                    expr = ("call", ("member", expr, name), args)
-                elif self.at("{"):
-                    expr = ("call", ("member", expr, name), [self.parse_lambda()])
-                else:
-                    expr = ("member", expr, name)
+                raise TranslationError(
+                    "Kotlin safe call (`?.`) is not supported: it must be restructured "
+                    "with an explicit null check, because Swift would trap on the "
+                    "force-unwrapped receiver instead of yielding nil"
+                )
             elif self.at("::"):
                 self.next()
                 name = self.expect_ident()
@@ -1443,6 +1447,7 @@ class Emitter:
         self.tables = Tables()
         self.scope_stack: list[dict] = []
         self.rename_stack: list[dict] = []
+        self.transparent_stack: list[str] = []
         self.header = header
         self.temp_index = 0
 
@@ -2215,7 +2220,11 @@ class Emitter:
             lam = args[-1]
             if lam[0] != "lambda":
                 raise TranslationError("runCatching without a lambda")
-            self.emit_value_block(lam[2][1], target, indent)
+            self.transparent_stack.append(name)
+            try:
+                self.emit_value_block(lam[2][1], target, indent)
+            finally:
+                self.transparent_stack.pop()
             return
         raise TranslationError(f"unsupported transparent call {name!r}")
 
@@ -2400,12 +2409,24 @@ class Emitter:
             right = self.coerce_numeric(self.expr(b), infer(b, self.cur_scope(), self.tables), infer(e, self.cur_scope(), self.tables))
             return f"({left} {operator} {right})"
         if op in ("shl", "shr"):
+            shift_type = infer(a, self.cur_scope(), self.tables)
+            if shift_type not in INT_TYPES:
+                raise TranslationError(f"cannot type shift operand {shift_type!r}")
             operator = "<<" if op == "shl" else ">>"
-            return f"({self.expr(a)} {operator} {self.expr(b)})"
+            return f"({self.expr(a)} {operator} {self.masked_shift(self.expr(b), shift_type)})"
         if op == "ushr":
+            shift_type = infer(a, self.cur_scope(), self.tables)
+            if shift_type not in INT_TYPES:
+                raise TranslationError(f"cannot type shift operand {shift_type!r}")
+            count = self.masked_shift(self.expr(b), shift_type)
+            if shift_type == "Int64":
+                return (
+                    f"(Int64(bitPattern: UInt64(bitPattern: {self.expr(a)}) >> "
+                    f"UInt64({count})))"
+                )
             return (
                 f"(Int32(bitPattern: UInt32(bitPattern: {self.expr(a)}) >> "
-                f"UInt32(bitPattern: {self.expr(b)})))"
+                f"UInt32({count})))"
             )
         t = infer(e, self.cur_scope(), self.tables)
         left_type = infer(a, self.cur_scope(), self.tables)
@@ -2427,6 +2448,11 @@ class Emitter:
             if right_type == "Bool":
                 right = f"({right})"
         return f"{left} {op} {right}"
+
+    def masked_shift(self, count: str, type_) -> str:
+        """JVM shift counts are masked to 5 bits for Int and 6 for Long."""
+        mask = 63 if type_ == "Int64" else 31
+        return f"({count} & {mask})"
 
     def coerce_numeric(self, value: str, from_type, to_type) -> str:
         if not (is_numeric(from_type) and is_numeric(to_type)):
@@ -2555,6 +2581,12 @@ class Emitter:
             return self.method_call(callee[1], callee[2], args)
         if name is None:
             raise TranslationError("unsupported callee")
+        if name in ("error", "fatalError", "require", "check", "precondition") and self.transparent_stack:
+            raise TranslationError(
+                f"{name}() inside {self.transparent_stack[-1]} {{ }} is not supported: "
+                "Kotlin catches the throw and yields the getOrDefault sentinel, but the "
+                "flattened Swift block has no exception to catch"
+            )
         if name == "error":
             rendered = ", ".join(self.arg(a) for a in args if a[0] != "lambda")
             return f"fatalError({rendered})"
@@ -2728,14 +2760,22 @@ class Emitter:
         if name == "getOrDefault":
             return f"({self.expr(recv)} ?? {self.arg(args[0])})"
         if name in ("xor", "and", "or", "shl", "shr"):
-            operator = {"xor": "^", "and": "&", "or": "|", "shl": "<<", "shr": ">>"}[name]
+            if name in ("shl", "shr"):
+                if recv_type not in INT_TYPES:
+                    raise TranslationError(f"cannot type shift operand {recv_type!r}")
+                operator = "<<" if name == "shl" else ">>"
+                count = self.masked_shift(self.arg(args[0]), recv_type)
+                return f"({self.expr(recv)} {operator} {count})"
+            operator = {"xor": "^", "and": "&", "or": "|"}[name]
             return f"({self.expr(recv)} {operator} {self.arg(args[0])})"
         if name == "ushr":
+            if recv_type not in INT_TYPES:
+                raise TranslationError(f"cannot type shift operand {recv_type!r}")
             value = self.expr(recv)
-            shift = self.arg(args[0])
+            count = self.masked_shift(self.arg(args[0]), recv_type)
             if recv_type == "Int64":
-                return f"Int64(bitPattern: UInt64(bitPattern: {value}) >> UInt64(bitPattern: {shift}))"
-            return f"Int32(bitPattern: UInt32(bitPattern: {value}) >> UInt32(bitPattern: {shift}))"
+                return f"Int64(bitPattern: UInt64(bitPattern: {value}) >> UInt64({count}))"
+            return f"Int32(bitPattern: UInt32(bitPattern: {value}) >> UInt32({count}))"
         if name == "inv":
             return f"(~{self.expr(recv)})"
         if name == "use":
@@ -3088,17 +3128,33 @@ final class ByteArrayInputStream {{
     }}
 }}
 
-/// Kotlin `DataInputStream` (java.io, big-endian). Reads are not bounds-checked;
-/// the snapshot restore guards the length before every read, as the Kotlin does.
+/// Kotlin `DataInputStream` (java.io, big-endian). Reads are total: reading past
+/// the end sets an underflow flag and yields zero/false instead of trapping, and
+/// `available()` then returns a negative sentinel. The generated `runCatching`
+/// restore checks `available() != 0` before accepting a snapshot, so a truncated
+/// body returns its `getOrDefault(false)` value instead of crashing.
 final class DataInputStream {{
     private let bytes: [UInt8]
     private var position: Int32 = 0
+    private var underflow = false
 
     init(_ stream: ByteArrayInputStream) {{
         bytes = stream.bytes
     }}
 
+    private func remaining() -> Int32 {{
+        Int32(bytes.count) &- position
+    }}
+
+    private func canRead(_ count: Int32) -> Bool {{
+        count >= 0 && remaining() >= count
+    }}
+
     func readInt() -> Int32 {{
+        guard canRead(4) else {{
+            underflow = true
+            return 0
+        }}
         let value = (UInt32(bytes[Int(position)]) << 24)
             | (UInt32(bytes[Int(position) + 1]) << 16)
             | (UInt32(bytes[Int(position) + 2]) << 8)
@@ -3112,12 +3168,26 @@ final class DataInputStream {{
     }}
 
     func readBoolean() -> Bool {{
+        guard canRead(1) else {{
+            underflow = true
+            return false
+        }}
         let value = bytes[Int(position)]
         position &+= 1
         return value != 0
     }}
 
     func readFully(_ destination: ByteBuffer) {{
+        guard canRead(destination.count) else {{
+            underflow = true
+            var index = 0
+            while index < Int(destination.count) && position < Int32(bytes.count) {{
+                destination.bytes[index] = bytes[Int(position)]
+                position &+= 1
+                index += 1
+            }}
+            return
+        }}
         for index in 0..<Int(destination.count) {{
             destination.bytes[index] = bytes[Int(position) + index]
         }}
@@ -3125,7 +3195,8 @@ final class DataInputStream {{
     }}
 
     func available() -> Int32 {{
-        Int32(bytes.count) &- position
+        if underflow {{ return -1 }}
+        return remaining()
     }}
 }}
 """

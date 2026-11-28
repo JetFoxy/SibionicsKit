@@ -1,6 +1,6 @@
 // GENERATED — do not edit.
 // Source: shared Kotlin preamble declared by the generated cores, sha256 05077db062898bbdad4fe43af1ff54886bad8e95b4c6a6940341e44b4c019408
-// Translator: Scripts/port-vendor-cores.py v0.2
+// Translator: Scripts/port-vendor-cores.py v0.3
 
 // Shared runtime for the generated vendor cores. Mirrors the Kotlin preamble
 // (Ptr, b, C_DONE, f32, uLt/uLe/uGt/uGe, sBorrow4, the little-endian readers and
@@ -265,17 +265,33 @@ final class ByteArrayInputStream {
     }
 }
 
-/// Kotlin `DataInputStream` (java.io, big-endian). Reads are not bounds-checked;
-/// the snapshot restore guards the length before every read, as the Kotlin does.
+/// Kotlin `DataInputStream` (java.io, big-endian). Reads are total: reading past
+/// the end sets an underflow flag and yields zero/false instead of trapping, and
+/// `available()` then returns a negative sentinel. The generated `runCatching`
+/// restore checks `available() != 0` before accepting a snapshot, so a truncated
+/// body returns its `getOrDefault(false)` value instead of crashing.
 final class DataInputStream {
     private let bytes: [UInt8]
     private var position: Int32 = 0
+    private var underflow = false
 
     init(_ stream: ByteArrayInputStream) {
         bytes = stream.bytes
     }
 
+    private func remaining() -> Int32 {
+        Int32(bytes.count) &- position
+    }
+
+    private func canRead(_ count: Int32) -> Bool {
+        count >= 0 && remaining() >= count
+    }
+
     func readInt() -> Int32 {
+        guard canRead(4) else {
+            underflow = true
+            return 0
+        }
         let value = (UInt32(bytes[Int(position)]) << 24)
             | (UInt32(bytes[Int(position) + 1]) << 16)
             | (UInt32(bytes[Int(position) + 2]) << 8)
@@ -289,12 +305,26 @@ final class DataInputStream {
     }
 
     func readBoolean() -> Bool {
+        guard canRead(1) else {
+            underflow = true
+            return false
+        }
         let value = bytes[Int(position)]
         position &+= 1
         return value != 0
     }
 
     func readFully(_ destination: ByteBuffer) {
+        guard canRead(destination.count) else {
+            underflow = true
+            var index = 0
+            while index < Int(destination.count) && position < Int32(bytes.count) {
+                destination.bytes[index] = bytes[Int(position)]
+                position &+= 1
+                index += 1
+            }
+            return
+        }
         for index in 0..<Int(destination.count) {
             destination.bytes[index] = bytes[Int(position) + index]
         }
@@ -302,6 +332,7 @@ final class DataInputStream {
     }
 
     func available() -> Int32 {
-        Int32(bytes.count) &- position
+        if underflow { return -1 }
+        return remaining()
     }
 }

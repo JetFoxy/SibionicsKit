@@ -1,6 +1,6 @@
 // GENERATED — do not edit.
 // Source: Common/src/main/java/tk/glucodata/drivers/sibionics/v116a/SibionicsExactV116A.kt @ 86c81f7717610aa7d018043224697e6219020a94, sha256 9a04eafa026c6c75fde62657422992654162b693a54188035149b8d639707949
-// Translator: Scripts/port-vendor-cores.py v0.2
+// Translator: Scripts/port-vendor-cores.py v0.3
 
 import Foundation
 
@@ -522,15 +522,15 @@ private func algorithmconvertprocessStep8(_ f: algorithmconvertprocessFrame, _ p
         case 276: writeI32(f.param_1.plus(0x34), f.uVar7); return 275
         case 277: f.uVar7 = 1; return 1
         case 278: return 3
-        case 279: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32(bitPattern: 4))) & 1)) == (0))) != 0) { return 278 } else { return 0 }
+        case 279: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32((4 & 31)))) & 1)) == (0))) != 0) { return 278 } else { return 0 }
         case 280: writeI32(f.param_1.plus(0x38), 0); return 279
         case 281: return 2
         case 282: f.uVar7 = 2; return 281
-        case 283: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32(bitPattern: 1))) & 1)) != (0))) != 0) { return 282 } else { return 280 }
+        case 283: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32((1 & 31)))) & 1)) != (0))) != 0) { return 282 } else { return 280 }
         case 284: writeI32(f.param_1.plus(0x34), 0); return 275
         case 285: return 1
         case 286: f.uVar7 = 2; return 285
-        case 287: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32(bitPattern: 5))) & 1)) != (0))) != 0) { return 286 } else { return 284 }
+        case 287: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32((5 & 31)))) & 1)) != (0))) != 0) { return 286 } else { return 284 }
         default: fatalError("bad C state: \(pc)")
     }
 }
@@ -538,7 +538,7 @@ private func algorithmconvertprocessStep8(_ f: algorithmconvertprocessFrame, _ p
 private func algorithmconvertprocessStep9(_ f: algorithmconvertprocessFrame, _ pc: Int32) -> Int32 {
     switch pc {
         case 288: return 0
-        case 289: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32(bitPattern: 4))) & 1)) != (0))) != 0) { return 288 } else { return 3 }
+        case 289: if ((b((((Int32(bitPattern: UInt32(bitPattern: (f.uVar6)) >> UInt32((4 & 31)))) & 1)) != (0))) != 0) { return 288 } else { return 3 }
         case 290: writeI32(f.param_1.plus(0x38), f.uVar7); return 289
         case 291: f.uVar7 = 1; return 2
         case 292: if ((b((((f.uVar6) & 1)) == (0))) != 0) { return 283 } else { return 291 }

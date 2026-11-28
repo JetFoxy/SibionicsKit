@@ -1,6 +1,6 @@
 // GENERATED — do not edit.
 // Source: Common/src/main/java/tk/glucodata/drivers/sibionics/SibionicsExactV115GCore.kt @ 86c81f7717610aa7d018043224697e6219020a94, sha256 4da19f96ec02bec41ccc6dac8ce34ee78a6107e7d4a9f4e080d242f215f05adb
-// Translator: Scripts/port-vendor-cores.py v0.2
+// Translator: Scripts/port-vendor-cores.py v0.3
 
 import Foundation
 
