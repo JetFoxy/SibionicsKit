@@ -46,6 +46,14 @@ public struct SibionicsState: Codable, Equatable {
     /// It survives persistence so the UI can still show the calibration-drop
     /// notice after the manager has begun rebuilding the journal.
     public var migratedFromLegacy: Bool?
+    /// The session epoch (the tracked start's whole-second timestamp) for which
+    /// the calibration-drop notice was acknowledged. A different sensor or a
+    /// new session does not inherit the acknowledgement.
+    public var legacyNoticeAcknowledgedEpoch: String?
+    /// Whether a history replay already rebuilt this state's journal to the
+    /// live frontier. It stops a later "Restore history" tap from clearing and
+    /// downloading the same wear again.
+    public var historyReplayCompleted: Bool?
     public var pipeline: Data?
 
     /// - Parameters:

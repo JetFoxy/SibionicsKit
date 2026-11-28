@@ -19,8 +19,13 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
 
     private final class MemoryStore: SibionicsOnboardingStore {
         var selectedVariant: SibionicsVariant?
-        var upgradeNoticeShown = false
     }
+
+    private final class Clock {
+        var date = Date(timeIntervalSince1970: 1_700_000_000)
+    }
+
+    private let clock = Clock()
 
     private final class FakeTransport: SibionicsTransporting {
         var onEvent: (SibionicsTransportEvent) -> Void = { _ in }
@@ -53,12 +58,20 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         )
     }
 
-    private func makeManager(lastIndex: Int? = nil, variant: SibionicsVariant = .eu) -> SibionicsCGMManager {
+    private func makeManager(
+        lastIndex: Int? = nil,
+        variant: SibionicsVariant = .eu,
+        migratedFromLegacy: Bool = false,
+        sessionStart: Date? = nil
+    ) -> SibionicsCGMManager {
         let state = SibionicsState(
             identity: identity(variant: variant),
             protocolMode: .unknown,
             sensitivity: 1.27,
-            lastIndex: lastIndex
+            sessionStart: sessionStart,
+            sessionStartVerified: sessionStart != nil,
+            lastIndex: lastIndex,
+            migratedFromLegacy: migratedFromLegacy ? true : nil
         )
         return makeManager(state: state)
     }
@@ -70,13 +83,15 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         return SibionicsCGMManager(
             state: state,
             transport: FakeTransport(),
-            journalDirectory: directory
+            journalDirectory: directory,
+            now: { [clock] in clock.date }
         )
     }
 
     private func makeViewModel(store: SibionicsOnboardingStore) -> SibionicsSettingsViewModel {
         SibionicsSettingsViewModel(
             store: store,
+            now: { [clock] in clock.date },
             makeManager: { [self] identity, sensitivity in
                 let directory = FileManager.default.temporaryDirectory
                     .appendingPathComponent("sibionics-onboarding-\(UUID().uuidString)", isDirectory: true)
@@ -85,10 +100,31 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
                     identity: identity,
                     sensitivity: sensitivity,
                     transport: FakeTransport(),
-                    journalDirectory: directory
+                    journalDirectory: directory,
+                    now: { [clock] in clock.date }
                 )
             }
         )
+    }
+
+    private func v120Handshake(_ opcode: UInt8) -> Data {
+        var plaintext: [UInt8] = [0x04, opcode, 0x00, 0x00, 0x00]
+        plaintext[4] = SibionicsKeys.checksum(Array(plaintext[0 ..< 4]))
+        return Data(SibionicsKeys.encrypt(plaintext))
+    }
+
+    private func driveToStreaming(_ transport: FakeTransport) {
+        transport.onEvent(.connected)
+        transport.onEvent(.servicesResolved)
+        transport.onEvent(.addressResolved([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]))
+        transport.onEvent(.notification(
+            SibionicsTransportCharacteristic.notifyFF31,
+            v120Handshake(0x01)
+        ))
+        transport.onEvent(.notification(
+            SibionicsTransportCharacteristic.notifyFF31,
+            v120Handshake(0x08)
+        ))
     }
 
     // MARK: - Variant choice
@@ -183,8 +219,14 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
 
     func testUpgradeNoticeIsShownOnce() {
         let store = MemoryStore()
-        let manager = makeManager(lastIndex: 120)
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let manager = makeManager(
+            lastIndex: 120,
+            migratedFromLegacy: true,
+            sessionStart: start
+        )
         XCTAssertTrue(manager.needsUpgradeReplay)
+        XCTAssertTrue(manager.needsUpgradeNotice)
         XCTAssertFalse(manager.isReplayingHistory)
 
         let viewModel = SibionicsSettingsViewModel(manager: manager, store: store)
@@ -193,29 +235,38 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         viewModel.acknowledgeUpgradeNotice()
 
         XCTAssertFalse(viewModel.needsUpgradeNotice)
-        XCTAssertTrue(store.upgradeNoticeShown)
-        // Acknowledging the notice is what starts the replay, before any live
-        // reading can be published.
+        XCTAssertFalse(manager.needsUpgradeNotice)
+        // A pending upgrade notice starts the replay only when one is still
+        // needed.
         XCTAssertTrue(manager.isReplayingHistory)
 
-        // The same upgrade seen again in a fresh manager does not repeat the
-        // notice.
-        let anotherManager = makeManager(lastIndex: 120)
-        XCTAssertTrue(anotherManager.needsUpgradeReplay)
-        let reopened = SibionicsSettingsViewModel(manager: anotherManager, store: store)
+        // The same sensor and session epoch does not repeat the notice.
+        let reopenedManager = makeManager(state: manager.currentState)
+        let reopened = SibionicsSettingsViewModel(manager: reopenedManager, store: store)
         XCTAssertFalse(reopened.needsUpgradeNotice)
 
+        // A new session epoch is a new upgrade and is not suppressed by the
+        // previous acknowledgement.
+        var otherSessionState = manager.currentState
+        otherSessionState.sessionStart = start.addingTimeInterval(10 * 60)
+        otherSessionState.sessionStartVerified = true
+        let otherSession = makeManager(state: otherSessionState)
+        let otherViewModel = SibionicsSettingsViewModel(manager: otherSession, store: MemoryStore())
+        XCTAssertTrue(otherViewModel.needsUpgradeNotice)
+
         // A migrated manager may have started rebuilding its journal before the
-        // user opens the screen. The persisted migration flag keeps the notice
-        // available exactly once.
+        // user opens the screen. The notice is independent of the replay.
         let replayed = makeManager(state: SibionicsState(
             identity: identity(),
             sensitivity: 1.27,
+            sessionStart: start,
+            sessionStartVerified: true,
             lastIndex: 120,
             migratedFromLegacy: true
         ))
         replayed.startUpgradeReplay()
         XCTAssertFalse(replayed.needsUpgradeReplay)
+        XCTAssertTrue(replayed.needsUpgradeNotice)
         let afterReplay = SibionicsSettingsViewModel(manager: replayed, store: MemoryStore())
         XCTAssertTrue(afterReplay.needsUpgradeNotice)
 
@@ -228,6 +279,55 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         fresh.confirmExperimentalVariant()
         XCTAssertTrue(fresh.pair())
         XCTAssertFalse(fresh.needsUpgradeNotice)
+    }
+
+    // MARK: - Failure copy
+
+    func testFailureCopyIsLocalised() {
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let transport = FakeTransport()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sibionics-onboarding-\(UUID().uuidString)", isDirectory: true)
+        journalDirectories.append(directory)
+        let state = SibionicsState(
+            identity: identity(),
+            sensitivity: 1.27,
+            sessionStart: start,
+            sessionStartVerified: true,
+            lastIndex: 120
+        )
+        let manager = SibionicsCGMManager(
+            state: state,
+            transport: transport,
+            journalDirectory: directory,
+            now: { [clock] in clock.date }
+        )
+        driveToStreaming(transport)
+        manager.startUpgradeReplay()
+        XCTAssertTrue(manager.isReplayingHistory)
+
+        // The replay's own window expires and the session publishes its raw
+        // English diagnostic.
+        clock.date = clock.date.addingTimeInterval(181)
+        manager.tick()
+        XCTAssertEqual(manager.connectionStatus, .failed(SibionicsCGMManager.replayTimeoutMessage))
+
+        let viewModel = SibionicsSettingsViewModel(manager: manager, store: MemoryStore())
+
+        guard case let .failed(failure) = viewModel.activity else {
+            return XCTFail("a failed session must be a typed failure")
+        }
+        XCTAssertEqual(failure, .historyRestoreTimedOut)
+        XCTAssertEqual(
+            failure.message,
+            String(
+                localized: "History restore timed out. Readings resume when the sensor's stored data is available.",
+                comment: "Post-pair failure: the history transfer exceeded its window"
+            )
+        )
+        // The raw manager text is diagnostics only, never the primary copy.
+        XCTAssertEqual(failure.diagnostic, SibionicsCGMManager.replayTimeoutMessage)
+        XCTAssertNotEqual(failure.message, SibionicsCGMManager.replayTimeoutMessage)
     }
 
     // MARK: - Experimental variants

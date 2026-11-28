@@ -51,7 +51,7 @@ struct SibionicsOnboardingView: View {
                 }
             } message: {
                 Text(String(
-                    localized: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. To avoid a gap, the sensor's stored history is downloaded before the first new reading. This can take a few minutes.",
+                    localized: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes.",
                     comment: "Upgrade notice: explains why calibration points are dropped and history is replayed"
                 ))
             }
@@ -117,12 +117,9 @@ struct SibionicsOnboardingView: View {
     }
 
     private var upgradeNoticeBinding: Binding<Bool> {
-        Binding(
-            get: { viewModel.needsUpgradeNotice },
-            set: { shown in
-                if !shown { viewModel.acknowledgeUpgradeNotice() }
-            }
-        )
+        // Only the explicit "Restore history" button acknowledges. A system
+        // dismissal must not mark the notice shown or start a replay.
+        Binding(get: { viewModel.needsUpgradeNotice }, set: { _ in })
     }
 
     @ViewBuilder
@@ -145,7 +142,7 @@ struct SibionicsOnboardingView: View {
         List {
             Section {
                 Text(String(
-                    localized: "Choose the sensor model printed on the package. It is fixed for the sensor's whole life; a wrong choice does not pair.",
+                    localized: "Choose the sensor model printed on the package. If the model is wrong, the sensor will not answer and setup must be repeated.",
                     comment: "Onboarding: explains the model choice"
                 ))
                 .font(.footnote)
@@ -313,7 +310,7 @@ struct SibionicsOnboardingView: View {
                 }
             } footer: {
                 Text(String(
-                    localized: "Warm-up takes about two hours. Readings are not available until it ends.",
+                    localized: "Warm-up takes about \(warmupHours) hours. Readings are not available until it ends.",
                     comment: "Onboarding review: what happens after pairing"
                 ))
             }
@@ -395,7 +392,7 @@ struct SibionicsOnboardingView: View {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     }
-                case let .failed(message):
+                case let .failed(failure):
                     Label {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(String(
@@ -403,7 +400,7 @@ struct SibionicsOnboardingView: View {
                                 comment: "Post-pair status: failure title"
                             ))
                             .font(.headline)
-                            Text(message)
+                            Text(failure.message)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -462,10 +459,16 @@ struct SibionicsOnboardingView: View {
         return min(max(1 - remaining / duration, 0), 1)
     }
 
+    /// The single source for the warm-up length in copy: the manager constant
+    /// the countdown already uses.
+    private var warmupHours: Int {
+        max(Int((SibionicsCGMManager.warmupDuration / 3600).rounded()), 1)
+    }
+
     private func warmupDetail(endsAt: Date?, now: Date) -> String {
         guard let endsAt else {
             return String(
-                localized: "Readings start after the sensor's two-hour warm-up.",
+                localized: "Readings start after the warm-up (about \(warmupHours) hours).",
                 comment: "Post-pair status: warm-up without a known end time"
             )
         }

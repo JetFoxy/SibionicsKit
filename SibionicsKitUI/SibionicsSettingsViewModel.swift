@@ -4,15 +4,15 @@ import LoopKit
 import SibionicsCore
 import SibionicsKit
 
-/// Persisted onboarding choices: the sensor model the user picked and whether
-/// the one-time upgrade notice has already been shown.
+/// Persisted onboarding choices: the sensor model the user picked.
 ///
 /// It deliberately stores no sensor identity: the serial hashed into the
 /// journal file and the manager's `rawState` is the only place a sensor is
-/// remembered.
+/// remembered. The upgrade notice acknowledgement lives in the manager state,
+/// scoped to the sensor and its session epoch, so one install cannot suppress
+/// another sensor's notice.
 public protocol SibionicsOnboardingStore: AnyObject {
     var selectedVariant: SibionicsVariant? { get set }
-    var upgradeNoticeShown: Bool { get set }
 }
 
 /// The production store. A private suite is used instead of `UserDefaults.standard`
@@ -20,12 +20,10 @@ public protocol SibionicsOnboardingStore: AnyObject {
 public final class SibionicsOnboardingDefaultsStore: SibionicsOnboardingStore {
     private enum Key {
         static let variant = "SibionicsOnboardingVariant"
-        static let upgradeNotice = "SibionicsUpgradeNoticeShown"
     }
 
     private let defaults: UserDefaults?
     private var variantCache: SibionicsVariant?
-    private var upgradeNoticeCache = false
 
     public init(suiteName: String = "org.loopkit.SibionicsKitUI") {
         defaults = UserDefaults(suiteName: suiteName)
@@ -40,14 +38,6 @@ public final class SibionicsOnboardingDefaultsStore: SibionicsOnboardingStore {
         set {
             variantCache = newValue
             defaults?.set(newValue?.rawValue, forKey: Key.variant)
-        }
-    }
-
-    public var upgradeNoticeShown: Bool {
-        get { (defaults?.object(forKey: Key.upgradeNotice) as? Bool) ?? upgradeNoticeCache }
-        set {
-            upgradeNoticeCache = newValue
-            defaults?.set(newValue, forKey: Key.upgradeNotice)
         }
     }
 }
@@ -82,7 +72,55 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         case warmUp(endsAt: Date?)
         case restoringHistory(progress: Double?)
         case ready
-        case failed(String)
+        case failed(Failure)
+    }
+
+    /// A typed failure with user-facing, localized copy. The manager's raw
+    /// English diagnostic is kept only as `diagnostic` for the settings
+    /// diagnostics section; it is never the primary text.
+    public enum Failure: Equatable {
+        case wrongVariant
+        case addressUnavailable
+        case historyRestoreTimedOut
+        case sensorLinkFailed(String)
+
+        public var message: String {
+            switch self {
+            case .wrongVariant:
+                return String(
+                    localized: "The sensor is not answering as the selected model. Re-run setup with the model printed on the package.",
+                    comment: "Post-pair failure: the sensor answered with another model's protocol"
+                )
+            case .addressUnavailable:
+                return String(
+                    localized: "The sensor's Bluetooth address could not be read. Keep the sensor nearby and try again.",
+                    comment: "Post-pair failure: the sensor's BLE address could not be resolved"
+                )
+            case .historyRestoreTimedOut:
+                return String(
+                    localized: "History restore timed out. Readings resume when the sensor's stored data is available.",
+                    comment: "Post-pair failure: the history transfer exceeded its window"
+                )
+            case .sensorLinkFailed:
+                return String(
+                    localized: "The sensor link failed. The app will keep trying.",
+                    comment: "Post-pair failure: a sensor connection failure"
+                )
+            }
+        }
+
+        /// The manager's raw message, for the settings diagnostics section
+        /// only. Nil when the manager text is already covered by the copy.
+        public var diagnostic: String? {
+            switch self {
+            case .wrongVariant, .addressUnavailable:
+                return nil
+            case .historyRestoreTimedOut:
+                return SibionicsCGMManager.replayTimeoutMessage
+            case let .sensorLinkFailed(raw):
+                return raw
+            }
+        }
     }
 
     @Published public private(set) var step: Step
@@ -294,24 +332,14 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         switch manager.connectionStatus {
         case .restoringHistory:
             activity = .restoringHistory(progress: manager.historyReplayProgress)
-        case .failed(let message):
-            activity = .failed(message)
+        case let .failed(message):
+            activity = message == SibionicsCGMManager.replayTimeoutMessage
+                ? .failed(.historyRestoreTimedOut)
+                : .failed(.sensorLinkFailed(message))
         case .wrongVariant:
-            activity = .failed(
-                manager.localizedInoperableDescription
-                    ?? String(
-                        localized: "The sensor is not answering with the configured model.",
-                        comment: "Onboarding error: the sensor answered with another model's protocol"
-                    )
-            )
+            activity = .failed(.wrongVariant)
         case .addressUnavailable:
-            activity = .failed(
-                manager.localizedInoperableDescription
-                    ?? String(
-                        localized: "The sensor's Bluetooth address could not be read.",
-                        comment: "Onboarding error: the sensor's BLE address could not be resolved"
-                    )
-            )
+            activity = .failed(.addressUnavailable)
         case .streaming:
             if manager.cgmManagerStatus.inSensorWarmup {
                 activity = .warmUp(endsAt: warmupEnd(for: manager))
@@ -322,8 +350,8 @@ public final class SibionicsSettingsViewModel: ObservableObject {
             activity = .connecting
         }
 
-        if case .restoringHistory = activity, let error = manager.lastReplayError {
-            activity = .failed(error)
+        if case .restoringHistory = activity, manager.lastReplayError != nil {
+            activity = .failed(.historyRestoreTimedOut)
         }
     }
 
@@ -344,31 +372,23 @@ public final class SibionicsSettingsViewModel: ObservableObject {
 
     // MARK: - Upgrade notice
 
-    /// Show the calibration-drop notice when the migrated state has a saved
-    /// cursor but no journal. A fresh pairing never reaches this state.
+    /// Show the manager's calibration-drop notice. The manager persists the
+    /// notice and its acknowledgement, independently of the wizard's own view
+    /// model, so Home shows the highlight even if settings is never opened.
     private func refreshUpgradeNotice() {
-        // Once shown, the notice stays until it is acknowledged. A live page can
-        // start the manager's own gap replay before the user answers, which
-        // clears `needsUpgradeReplay`; the announcement must not vanish with it.
-        guard !needsUpgradeNotice else { return }
-        guard let manager,
-              !store.upgradeNoticeShown,
-              manager.needsUpgradeReplay || manager.isLegacyUpgrade
-        else {
-            needsUpgradeNotice = false
-            return
-        }
-        needsUpgradeNotice = true
+        needsUpgradeNotice = manager?.needsUpgradeNotice ?? false
     }
 
-    /// Record the notice and start the replay it announces. The replay must
-    /// start here, before the first live reading (R64). The same call retries a
-    /// replay that ended without a journal, from the progress screen.
+    /// Acknowledge the notice and start the replay only when one is still
+    /// needed. If the manager's own replay already completed, this must not
+    /// clear and download the same journal again (R64).
     public func acknowledgeUpgradeNotice() {
-        guard let manager, needsUpgradeNotice || manager.needsUpgradeReplay else { return }
-        store.upgradeNoticeShown = true
-        needsUpgradeNotice = false
-        manager.startUpgradeReplay()
+        guard let manager else { return }
+        manager.acknowledgeUpgradeNotice()
+        if manager.needsUpgradeReplay {
+            manager.startUpgradeReplay()
+        }
+        needsUpgradeNotice = manager.needsUpgradeNotice
         refresh()
     }
 

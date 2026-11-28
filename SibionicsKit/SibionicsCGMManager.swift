@@ -147,6 +147,12 @@ public final class SibionicsCGMManager: CGMManager {
     private var lastRequestedHistoryIndex: Int?
     /// The error the last replay ended with, for the settings screen.
     public private(set) var lastReplayError: String?
+    /// A reading was published in this run. The calibration-drop notice is
+    /// surfaced with it, so Home shows the notice without opening settings.
+    private var hasPublishedReading = false
+    /// The one-shot CGM event that records the dropped calibration points was
+    /// sent. The event is informational; the highlight is the visible part.
+    private var upgradeNoticeEventSent = false
 
     /// A reset was sent for the current policy decision. Prevents the same
     /// still-true decision from writing the packet again on every tick.
@@ -436,7 +442,17 @@ public final class SibionicsCGMManager: CGMManager {
 
     public var cgmStatusHighlight: DeviceStatusHighlight? {
         withLock {
-            Self.statusHighlight(
+            if needsUpgradeNoticeLocked, hasPublishedReading, session.status == .streaming {
+                return SibionicsStatusHighlight(
+                    localizedMessage: String(
+                        localized: "Calibration points dropped",
+                        comment: "CGM status: previous calibration points were not migrated"
+                    ),
+                    imageName: "exclamationmark.triangle.fill",
+                    state: .warning
+                )
+            }
+            return Self.statusHighlight(
                 for: session.status,
                 warmingUp: isWarmingUp(now: now())
             )
@@ -886,6 +902,7 @@ public final class SibionicsCGMManager: CGMManager {
         // A healthy live value supersedes an earlier replay failure; the
         // settings screen must not keep showing a stale error.
         lastReplayError = nil
+        hasPublishedReading = true
         SibionicsLogger.info("published \(published.count) reading(s)")
 
         let samples = published.map { sample in
@@ -914,6 +931,28 @@ public final class SibionicsCGMManager: CGMManager {
         delegate.notify { [weak self] delegate in
             guard let self else { return }
             delegate?.cgmManager(self, hasNew: .newData(samples))
+        }
+
+        // The migration notice rides with the first published reading: LoopKit
+        // persists the event, and Home shows the status highlight. The user
+        // does not have to open settings to learn that old calibration points
+        // were dropped.
+        if needsUpgradeNoticeLocked, !upgradeNoticeEventSent {
+            upgradeNoticeEventSent = true
+            let event = PersistedCgmEvent(
+                date: now,
+                type: .sensorIssue,
+                deviceIdentifier: "sibionics-\(sampleIdentifierPrefix)",
+                error: CgmEventError(
+                    code: "calibrationPointsDropped",
+                    message: "Previous calibration points were dropped because the kit has no calibration engine.",
+                    isFatal: false
+                )
+            )
+            delegate.notify { [weak self] delegate in
+                guard let self else { return }
+                delegate?.cgmManager(self, hasNew: [event])
+            }
         }
         return true
     }
@@ -949,7 +988,10 @@ public final class SibionicsCGMManager: CGMManager {
             sensitivity: state.sensitivity
         )
         pipelineFrontier = nil
-        mutate { $0.pipeline = nil }
+        mutate {
+            $0.pipeline = nil
+            $0.historyReplayCompleted = nil
+        }
 
         historyReplay = SibionicsHistoryReplay(journal: journal, pipeline: pipeline)
         let connected = Self.isConnected(session.status)
@@ -986,6 +1028,9 @@ public final class SibionicsCGMManager: CGMManager {
             "history replay ended (\(reason)) for "
                 + "\(SibionicsLogger.identifier(state.identity.serial))"
         )
+        if reason == "complete" {
+            mutate { $0.historyReplayCompleted = true }
+        }
         clearReplayState()
         guard wasRestoring else { return false }
         return apply(session.finishHistoryRestore())
@@ -1079,10 +1124,12 @@ public final class SibionicsCGMManager: CGMManager {
     ///
     /// The upgrade from the previous driver cannot restore the vendor core's
     /// index-derived state, so the journal and pipeline are rebuilt. Safe to
-    /// call more than once: an active replay is left alone.
+    /// call more than once: an active replay is left alone, and a replay that
+    /// already completed is not repeated - tapping "Restore history" after the
+    /// manager's own replay must not clear and download the same wear again.
     public func startUpgradeReplay() {
         lock.lock()
-        guard historyReplay == nil else {
+        guard historyReplay == nil, state.historyReplayCompleted != true else {
             lock.unlock()
             return
         }
@@ -1497,12 +1544,31 @@ public final class SibionicsCGMManager: CGMManager {
         }
     }
 
-    /// Whether this sensor was migrated from the previous TrioSensorKit driver.
-    /// It stays true after the manager starts rebuilding the journal, so the
-    /// one-time notice is not lost when the replay begins before the screen
-    /// is opened.
-    public var isLegacyUpgrade: Bool {
-        withLock { state.migratedFromLegacy == true }
+    /// Whether this sensor was migrated from the previous TrioSensorKit driver
+    /// and the calibration-drop notice has not been acknowledged for this
+    /// session. The notice is independent of the replay: it remains pending
+    /// when the replay starts or finishes automatically.
+    public var needsUpgradeNotice: Bool {
+        withLock { needsUpgradeNoticeLocked }
+    }
+
+    private var needsUpgradeNoticeLocked: Bool {
+        state.migratedFromLegacy == true
+            && state.legacyNoticeAcknowledgedEpoch != sessionEpochLocked()
+    }
+
+    /// Record that the user saw the calibration-drop notice. The highlight
+    /// clears; it is not tied to clearing or rebuilding the journal.
+    public func acknowledgeUpgradeNotice() {
+        lock.lock()
+        guard needsUpgradeNoticeLocked else {
+            lock.unlock()
+            return
+        }
+        let epoch = sessionEpochLocked()
+        mutate { $0.legacyNoticeAcknowledgedEpoch = epoch }
+        lock.unlock()
+        notifyStatus()
     }
 
     /// Progress through the active replay, in `0...1`, or `nil` when no replay
@@ -1566,9 +1632,15 @@ public final class SibionicsCGMManager: CGMManager {
     }
 
     private func syncIdentifierLocked(index: Int) -> String {
+        "sibionics-\(sampleIdentifierPrefix)-\(sessionEpochLocked())-\(index)"
+    }
+
+    /// The tracked session's whole-second start, or `"unknown"` before any
+    /// start is known. Used as the sync epoch and as the key that scopes the
+    /// calibration-drop acknowledgement to one session.
+    private func sessionEpochLocked() -> String {
         let start = session.sessionStart ?? state.sessionStart
-        let epoch = start.map { String(Int($0.timeIntervalSince1970.rounded())) } ?? "unknown"
-        return "sibionics-\(sampleIdentifierPrefix)-\(epoch)-\(index)"
+        return start.map { String(Int($0.timeIntervalSince1970.rounded())) } ?? "unknown"
     }
 
     private func withLock<T>(_ body: () -> T) -> T {

@@ -66,6 +66,16 @@ final class SibionicsQRScannerViewController: UIViewController, AVCaptureMetadat
     }
 
     private func configureSession() {
+        // A host without the key is killed by iOS the moment the camera is
+        // requested; fail with a message instead of crashing.
+        guard Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") != nil else {
+            fail(String(
+                localized: "This app is missing the camera permission description it needs to scan. Add NSCameraUsageDescription to the app's Info.plist.",
+                comment: "Onboarding error: the host app has no camera usage description"
+            ))
+            return
+        }
+
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             setUpSession()

@@ -70,6 +70,40 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         }
     }
 
+    @MainActor
+    private final class RecordingDelegate: CGMManagerDelegate {
+        private let expectation: XCTestExpectation?
+        private(set) var events: [PersistedCgmEvent] = []
+
+        init(expectation: XCTestExpectation? = nil) {
+            self.expectation = expectation
+        }
+
+        func startDateToFilterNewData(for _: CGMManager) -> Date? { nil }
+        func cgmManager(_: CGMManager, hasNew _: CGMReadingResult) {}
+        func cgmManager(_: CGMManager, hasNew events: [PersistedCgmEvent]) {
+            self.events.append(contentsOf: events)
+            expectation?.fulfill()
+        }
+        func cgmManagerWantsDeletion(_: CGMManager) async {}
+        func cgmManagerDidUpdateState(_: CGMManager) {}
+        func credentialStoragePrefix(for _: CGMManager) -> String { "test" }
+        func cgmManager(_: CGMManager, didUpdate _: CGMManagerStatus) {}
+        func issueAlert(_: Alert) async {}
+        func retractAlert(identifier _: Alert.Identifier) async {}
+        func doesIssuedAlertExist(identifier _: Alert.Identifier) async throws -> Bool { false }
+        func lookupAllUnretracted(managerIdentifier _: String) async throws -> [PersistedAlert] { [] }
+        func lookupAllUnacknowledgedUnretracted(managerIdentifier _: String) async throws -> [PersistedAlert] { [] }
+        func recordRetractedAlert(_: Alert, at _: Date) async throws {}
+        func deviceManager(
+            _: DeviceManager,
+            logEventForDeviceIdentifier _: String?,
+            type _: DeviceLogEntryType,
+            message _: String,
+            completion _: ((Error?) -> Void)?
+        ) {}
+    }
+
     private var journalDirectories: [URL] = []
 
     override func tearDown() {
@@ -845,6 +879,79 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         emitPages(transport, from: 176, through: 180, sessionStart: start)
         XCTAssertFalse(manager.isReplayingHistory)
         XCTAssertGreaterThan(fetch(manager).count, 0)
+    }
+
+    @MainActor
+    func testUpgradeNoticeIsSurfacedWithFirstReading() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        var state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            sessionStart: start,
+            sessionStartVerified: true
+        )
+        state.migratedFromLegacy = true
+
+        let (manager, transport) = makeManager(state: state, clock: clock)
+        let delegate = RecordingDelegate(
+            expectation: expectation(description: "calibration-drop event")
+        )
+        manager.cgmManagerDelegate = delegate
+        driveToStreaming(transport)
+
+        // The notice is pending, but there is no reading yet: Home has nothing
+        // to attach it to until the first value is published.
+        XCTAssertTrue(manager.needsUpgradeNotice)
+        XCTAssertNil(manager.cgmStatusHighlight)
+
+        emitPages(transport, from: 1, through: 5, sessionStart: start)
+        XCTAssertFalse(fetch(manager).isEmpty)
+        XCTAssertEqual(
+            manager.cgmStatusHighlight?.localizedMessage,
+            String(
+                localized: "Calibration points dropped",
+                comment: "CGM status: previous calibration points were not migrated"
+            )
+        )
+        XCTAssertEqual(manager.cgmStatusHighlight?.state, .warning)
+
+        waitForExpectations(timeout: 2)
+        XCTAssertEqual(delegate.events.map(\.type), [.sensorIssue])
+        XCTAssertEqual(delegate.events.first?.error?.code, "calibrationPointsDropped")
+
+        manager.acknowledgeUpgradeNotice()
+        XCTAssertFalse(manager.needsUpgradeNotice)
+        XCTAssertNil(manager.cgmStatusHighlight)
+    }
+
+    func testRestoreHistoryIsNotRepeatedAfterAutoReplay() {
+        let clock = Clock()
+        let start = clock.date.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(
+            clock: clock,
+            start: start,
+            startVerified: true,
+            lastIndex: 500
+        )
+        driveToStreaming(transport)
+
+        // A restart page makes the manager rebuild its journal on its own.
+        emitPage(transport, baseIndex: 1, count: 1, sessionStart: start)
+        XCTAssertTrue(manager.isReplayingHistory)
+        emitPages(transport, from: 1, through: 175, sessionStart: start)
+        emitPages(transport, from: 176, through: 180, sessionStart: start)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertGreaterThan(manager.journalSampleCount, 0)
+        let completedCount = manager.journalSampleCount
+
+        // Tapping "Restore history" after that must not clear the rebuilt
+        // journal or download the same wear again.
+        manager.startUpgradeReplay()
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertEqual(manager.journalSampleCount, completedCount)
+        XCTAssertEqual(manager.session.status, .streaming)
     }
 
     // MARK: - Epoch refinement
