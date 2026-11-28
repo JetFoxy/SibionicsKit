@@ -1,0 +1,286 @@
+import CryptoKit
+import Foundation
+import SibionicsCore
+
+/// Everything the kit must survive a relaunch with, stored as one JSON blob in
+/// the CGM manager's LoopKit `rawState`.
+///
+/// `pipeline` is the Task 14 snapshot and is only meaningful with the
+/// `sensitivity` it was taken at (the stock core bakes sensitivity into its
+/// state), so both are persisted together. `journalFile` is a file name, never
+/// a path: the app container moves between installs. The sensor serial is not
+/// part of that name; it is hashed because `rawState` values travel with
+/// backups.
+public struct SibionicsState: Codable, Equatable {
+    public var identity: SibionicsIdentity
+    public var variant: SibionicsVariant
+    public var protocolMode: SibionicsProtocolMode
+    public var sensitivity: Float
+    public var address: [UInt8]?
+    public var sessionStart: Date?
+    public var lastIndex: Int?
+    public var lastGlucoseMgdl: Float?
+    public var journalFile: String
+    public var autoResetDays: Int
+    public var postponedUntil: Date?
+    public var lastReminderAt: Date?
+    public var pipeline: Data?
+
+    /// - Parameters:
+    ///   - variant: defaults to `identity.variant`; the two are kept equal.
+    ///   - journalFile: defaults to ``journalFile(forSerial:)`` of the identity.
+    ///   - autoResetDays: defaults to the variant's policy value (`22` for
+    ///     SIBIONICS2, the disabled sentinel for every other variant).
+    public init(
+        identity: SibionicsIdentity,
+        variant: SibionicsVariant? = nil,
+        protocolMode: SibionicsProtocolMode = .unknown,
+        sensitivity: Float,
+        address: [UInt8]? = nil,
+        sessionStart: Date? = nil,
+        lastIndex: Int? = nil,
+        lastGlucoseMgdl: Float? = nil,
+        journalFile: String? = nil,
+        autoResetDays: Int? = nil,
+        postponedUntil: Date? = nil,
+        lastReminderAt: Date? = nil,
+        pipeline: Data? = nil
+    ) {
+        let resolvedVariant = variant ?? identity.variant
+        self.identity = identity
+        self.variant = resolvedVariant
+        self.protocolMode = protocolMode
+        self.sensitivity = sensitivity
+        self.address = address
+        self.sessionStart = sessionStart
+        self.lastIndex = lastIndex
+        self.lastGlucoseMgdl = lastGlucoseMgdl
+        self.journalFile = journalFile ?? Self.journalFile(forSerial: identity.serial)
+        self.autoResetDays = autoResetDays ?? SibionicsResetPolicy.normalizedDays(
+            variant: resolvedVariant,
+            persistedDays: 0,
+            hasPersistedSetting: false
+        )
+        self.postponedUntil = postponedUntil
+        self.lastReminderAt = lastReminderAt
+        self.pipeline = pipeline
+    }
+
+    /// The stable journal file name for one sensor.
+    ///
+    /// Derived from the serial so a relocated app container finds the same
+    /// journal, and hashed so the serial does not become a file-system name.
+    public static func journalFile(forSerial serial: String) -> String {
+        let normalized = serial
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "journal-\(hex).bin"
+    }
+}
+
+public extension SibionicsState {
+    /// The key that holds the encoded state in the manager's `rawState`.
+    /// It carries no sensor identity.
+    static let rawStateKey = "sibionicsState"
+
+    /// The encoded form written to LoopKit's `rawState`. An empty dictionary
+    /// means encoding failed; the caller keeps its previous raw state.
+    var rawState: [String: Any] {
+        guard let data = try? JSONEncoder().encode(self) else { return [:] }
+        return [Self.rawStateKey: data]
+    }
+}
+
+// MARK: - Protocol mode persistence
+
+/// The protocol mode has no raw value in the transport; the persisted spelling
+/// is fixed here so a state written today decodes the same forever.
+extension SibionicsProtocolMode: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        switch value {
+        case "unknown":
+            self = .unknown
+        case "chinese":
+            self = .chinese
+        case "v120":
+            self = .v120
+        default:
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown protocol mode"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(stateValue)
+    }
+
+    private var stateValue: String {
+        switch self {
+        case .unknown: return "unknown"
+        case .chinese: return "chinese"
+        case .v120: return "v120"
+        }
+    }
+}
+
+// MARK: - Raw-state decoding and legacy migration
+
+/// Reads a manager's raw state.
+///
+/// One upgrade path, two formats: the encoded ``SibionicsState`` written by
+/// this kit, and the flat `SensorCGMManagerState` dictionary the previous
+/// `TrioSensorKit` manager wrote. A stored state that exists but cannot be
+/// decoded is a hard `nil`; it never falls through to the legacy keys, so a
+/// damaged state cannot resurrect stale identity or cursors.
+public enum SibionicsStateDecoder {
+    public static func decode(_ raw: [String: Any]) -> SibionicsState? {
+        if let stored = raw[SibionicsState.rawStateKey] {
+            guard let data = stored as? Data else { return nil }
+            return try? JSONDecoder().decode(SibionicsState.self, from: data)
+        }
+        return decodeLegacy(raw)
+    }
+
+    /// Migrates the raw state of the previous SiBionics manager.
+    ///
+    /// Mapping is by value, never by proximity: the legacy variant ordinal and
+    /// protocol integer must be one this kit knows (GS3's iOS and Android
+    /// ordinals both mean `.gs3`). When the variant is absent or unknown, or a
+    /// protocol integer is present but unknown, the whole state is `nil` and
+    /// the sensor starts fresh; no field is defaulted to a plausible-looking
+    /// variant. An absent protocol integer is the old driver's "not probed
+    /// yet" and maps to `.unknown`.
+    ///
+    /// Legacy calibration points and the old algorithm context are not
+    /// migrated: the kit has no calibration engine and its pipeline snapshot
+    /// has a different format.
+    public static func decodeLegacy(_ raw: [String: Any]) -> SibionicsState? {
+        guard let serial = raw["sensorSerial"] as? String,
+              !serial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let driverState = raw["driverState"] as? [String: Data]
+        else { return nil }
+
+        guard let variant = legacyVariant(
+            driverState["sibionics_variant_\(serial)"].flatMap { legacyInteger($0) }
+        ) else { return nil }
+
+        let protocolMode: SibionicsProtocolMode
+        if let value = driverState["sibionics_protocol_\(serial)"] {
+            guard let mapped = legacyProtocol(legacyInteger(value)) else { return nil }
+            protocolMode = mapped
+        } else {
+            protocolMode = .unknown
+        }
+
+        let qrSerial = driverState["sibionics_qr_serial_\(serial)"]
+            .flatMap { legacyString($0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        guard let baseIdentity = SibionicsQR.identity(
+            raw: qrSerial ?? serial,
+            variant: variant,
+            bleName: serial
+        ) else { return nil }
+
+        let override = driverState["sibionics_short_code_override_\(serial)"]
+            .flatMap { legacyString($0) }
+            .map { $0.uppercased().filter { $0.isLetter || $0.isNumber } }
+        let shortCode = (override?.count == 8 ? override : nil) ?? baseIdentity.shortCode
+        let identity = SibionicsIdentity(
+            serial: baseIdentity.serial,
+            batch: baseIdentity.batch,
+            shortCode: shortCode,
+            probeCode: baseIdentity.probeCode,
+            variant: variant
+        )
+
+        let address = driverState["sibionics_mac_\(serial)"]
+            .flatMap { legacyString($0) }
+            .flatMap { parseMAC($0) }
+        let lastIndex = driverState["sibionics_last_index_\(serial)"]
+            .flatMap { legacyInteger($0) }
+            .flatMap { $0 >= 0 ? $0 : nil }
+        let lastGlucose = (raw["latestGlucoseMgDl"] as? Double)
+            .map(Float.init)
+            .flatMap { $0.isFinite ? $0 : nil }
+
+        return SibionicsState(
+            identity: identity,
+            protocolMode: protocolMode,
+            sensitivity: SibionicsSensitivity.sensitivityFor(
+                shortCode: shortCode,
+                variant: variant,
+                probeCode: baseIdentity.probeCode
+            ),
+            address: address,
+            sessionStart: raw["sensorStartDate"] as? Date,
+            lastIndex: lastIndex,
+            lastGlucoseMgdl: lastGlucose
+        )
+    }
+
+    // MARK: - Legacy value mapping
+
+    /// The old `SiBionicsVariant` ordinals are fixed: `0` chinese, `1` eu,
+    /// `2` hematonix, `3` sibionics2, `4` gs3iOS, `5` gs3Android. Both GS3
+    /// spellings are the same family here.
+    private static func legacyVariant(_ ordinal: Int?) -> SibionicsVariant? {
+        switch ordinal {
+        case 0: return .chinese
+        case 1: return .eu
+        case 2: return .hematonix
+        case 3: return .sibionics2
+        case 4, 5: return .gs3
+        default: return nil
+        }
+    }
+
+    /// The old `SiBionicsProtocolMode` ordinals: `0` unknown, `1` chinese,
+    /// `2` v120.
+    private static func legacyProtocol(_ value: Int?) -> SibionicsProtocolMode? {
+        switch value {
+        case 0: return .unknown
+        case 1: return .chinese
+        case 2: return .v120
+        default: return nil
+        }
+    }
+
+    /// The old state store wrote every number as the UTF-8 text of a `Double`.
+    /// A value that is not an exact integer is not a value this kit wrote.
+    private static func legacyInteger(_ data: Data) -> Int? {
+        guard let text = String(data: data, encoding: .utf8),
+              let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              value.isFinite,
+              let integer = Int(exactly: value)
+        else { return nil }
+        return integer
+    }
+
+    private static func legacyString(_ data: Data) -> String? {
+        String(data: data, encoding: .utf8)
+    }
+
+    /// "AA:BB:CC:DD:EE:FF", big-endian, as the old driver wrote it. An all-zero
+    /// or all-`FF` address is a placeholder the old driver refused to use, so
+    /// it is dropped rather than persisted again.
+    private static func parseMAC(_ text: String) -> [UInt8]? {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 6 else { return nil }
+        var bytes: [UInt8] = []
+        for part in parts {
+            guard part.count == 2, let byte = UInt8(part, radix: 16) else { return nil }
+            bytes.append(byte)
+        }
+        guard !bytes.allSatisfy({ $0 == 0x00 }),
+              !bytes.allSatisfy({ $0 == 0xFF })
+        else { return nil }
+        return bytes
+    }
+}

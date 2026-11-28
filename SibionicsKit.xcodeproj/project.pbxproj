@@ -14,6 +14,8 @@
 		552B9A102214C8FDF6EEF31C /* SibionicsCentralTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8B5F42838B84EE1A29E1B0C /* SibionicsCentralTransportTests.swift */; };
 		6254B41BE7787540F9E1F220 /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72085026253405A8ED3FC4E0 /* LoopKit.framework */; };
 		631904473D384E979E1C665B /* SibionicsTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22ADB6F4A3DB3EC0B0C2C5E4 /* SibionicsTransport.swift */; };
+		7EBD0F9C83D919B59F870B29 /* SibionicsState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B9B28C3071281056DC8566D /* SibionicsState.swift */; };
+		9D00E7CE3D729567BB2D24F5 /* SibionicsStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12BE9515F79E93B78606B19C /* SibionicsStateTests.swift */; };
 		B0D26C8D95AF931A017E4961 /* SibionicsConnectionSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FFCA3D4F82FE9D69B4AEBFA /* SibionicsConnectionSessionTests.swift */; };
 		BD78F46A7C161CB2B3151966 /* SibionicsKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 83165809357B02BD558E8DB3 /* SibionicsKit.framework */; };
 		CC3DAC63E9C7E4BF30FDE19D /* SibionicsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 2AFEDE737C9E2D7E54892A3A /* SibionicsCore */; };
@@ -66,8 +68,10 @@
 
 /* Begin PBXFileReference section */
 		0FFCA3D4F82FE9D69B4AEBFA /* SibionicsConnectionSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsConnectionSessionTests.swift; sourceTree = "<group>"; };
+		12BE9515F79E93B78606B19C /* SibionicsStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsStateTests.swift; sourceTree = "<group>"; };
 		22ADB6F4A3DB3EC0B0C2C5E4 /* SibionicsTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsTransport.swift; sourceTree = "<group>"; };
 		3684C154DB965276DD4FE0C0 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
+		3B9B28C3071281056DC8566D /* SibionicsState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsState.swift; sourceTree = "<group>"; };
 		5A7FF9DE9DCBF252291D9E1D /* LoopKitUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = LoopKitUI.framework; sourceTree = "<group>"; };
 		666F2BDFD726DCAD3558E1F3 /* SibionicsKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SibionicsKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		72085026253405A8ED3FC4E0 /* LoopKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = LoopKit.framework; sourceTree = "<group>"; };
@@ -132,6 +136,7 @@
 				DCC70ABAB8F11D0AD9773C8D /* .gitkeep */,
 				CF882CBF398CCF4664357D08 /* SibionicsCentralTransport.swift */,
 				D28067FD68127B521DC30956 /* SibionicsConnectionSession.swift */,
+				3B9B28C3071281056DC8566D /* SibionicsState.swift */,
 				22ADB6F4A3DB3EC0B0C2C5E4 /* SibionicsTransport.swift */,
 			);
 			path = SibionicsKit;
@@ -180,6 +185,7 @@
 				3684C154DB965276DD4FE0C0 /* .gitkeep */,
 				E8B5F42838B84EE1A29E1B0C /* SibionicsCentralTransportTests.swift */,
 				0FFCA3D4F82FE9D69B4AEBFA /* SibionicsConnectionSessionTests.swift */,
+				12BE9515F79E93B78606B19C /* SibionicsStateTests.swift */,
 			);
 			path = SibionicsKitTests;
 			sourceTree = "<group>";
@@ -326,6 +332,7 @@
 			files = (
 				552B9A102214C8FDF6EEF31C /* SibionicsCentralTransportTests.swift in Sources */,
 				B0D26C8D95AF931A017E4961 /* SibionicsConnectionSessionTests.swift in Sources */,
+				9D00E7CE3D729567BB2D24F5 /* SibionicsStateTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -335,6 +342,7 @@
 			files = (
 				2F71D3FEEF1C6CD27434513D /* SibionicsCentralTransport.swift in Sources */,
 				EC3D7FD636D45D5642A699E7 /* SibionicsConnectionSession.swift in Sources */,
+				7EBD0F9C83D919B59F870B29 /* SibionicsState.swift in Sources */,
 				631904473D384E979E1C665B /* SibionicsTransport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
