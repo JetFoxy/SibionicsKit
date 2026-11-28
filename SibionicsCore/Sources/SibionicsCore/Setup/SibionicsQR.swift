@@ -2,8 +2,9 @@ import Foundation
 
 /// GS1 QR parsing and identity derivation, ported from `SibionicsRegistry.kt`
 /// (`supportedQrMatch`, `buildIdentity`, `deriveNativeQrName`,
-/// `deriveGs1V120CalibrationSerial`, `derivedShortCode`) and
-/// `SibionicsConstants.kt` (`SENSOR_QR_PATTERN`, `SIBIONICS_GTIN_PREFIX`).
+/// `deriveGs1V120CalibrationSerial`) and `SibionicsConstants.kt`
+/// (`SENSOR_QR_PATTERN`, `SIBIONICS_GTIN_PREFIX`). The short-code fallback is
+/// `SibionicsSensitivity.deriveShortCode`.
 public enum SibionicsQR {
     private static let gtinPrefix = "0697283164"
     private static let sensorQRPattern = try? NSRegularExpression(
@@ -57,7 +58,7 @@ public enum SibionicsQR {
                 raw
             )
             let shortCode = qrName.map { String($0.suffix(11).prefix(8)) }
-                ?? derivedShortCode(from: shortSource, fallback: variant.fallbackShortCode)
+                ?? SibionicsSensitivity.deriveShortCode(source: shortSource, fallback: variant.fallbackShortCode)
             let probeCode = variant == .sibionics2 && !parsed.gtin.isEmpty && parsed.serial.count == 14
                 ? parsed.serial
                 : nil
@@ -75,7 +76,7 @@ public enum SibionicsQR {
         return SibionicsIdentity(
             serial: displayName(from: source, variant: variant),
             batch: "",
-            shortCode: derivedShortCode(from: shortSource, fallback: variant.fallbackShortCode),
+            shortCode: SibionicsSensitivity.deriveShortCode(source: shortSource, fallback: variant.fallbackShortCode),
             probeCode: nil,
             variant: variant
         )
@@ -316,115 +317,6 @@ public enum SibionicsQR {
         guard end > start else { return nil }
         let candidate = String(characters[start..<end])
         return (8...16).contains(candidate.count) ? candidate : nil
-    }
-
-    private static func derivedShortCode(from source: String?, fallback: String) -> String {
-        let normalized = normalizeBleName(source ?? "")
-        if normalized.count >= 8 {
-            let prefix = String(normalized.prefix(8))
-            if decodeSensitivity(prefix) != nil { return prefix }
-        }
-
-        let shortName: String
-        if normalized.count <= 11 && normalized.hasPrefix("LT") && normalized.count >= 8 {
-            shortName = String((normalized.suffix(4) + normalized).prefix(11))
-        } else if (1...10).contains(normalized.count) {
-            shortName = String(repeating: "0", count: 11 - normalized.count) + normalized
-        } else if normalized.count >= 11 {
-            shortName = String(normalized.prefix(11))
-        } else {
-            shortName = fallback
-        }
-        let candidate = String(shortName.prefix(8))
-        return candidate.count == 8 ? candidate : fallback
-    }
-
-    private static func decodeSensitivity(_ shortCode: String?) -> Float? {
-        let token = String(normalizeBleName(shortCode ?? "").suffix(4))
-        guard token.count == 4 else { return nil }
-        if token.allSatisfy({ $0.isNumber }) {
-            guard let value = Float(token) else { return nil }
-            return supportedSensitivity(value / 1000)
-        }
-        if let digits = decodedDigits(token, base: "A") {
-            let value = Float(digits) / 100
-            if supportedSensitivity(value) != nil { return value }
-        }
-        if let digits = decodedDigits(token, base: "P") {
-            let value = Float(digits) / 100
-            if supportedSensitivity(value) != nil { return value }
-        }
-        return nil
-    }
-
-    private static func supportedSensitivity(_ value: Float) -> Float? {
-        value.isFinite && (0.8...2.5).contains(value) ? value : nil
-    }
-
-    private static func decodedDigits(_ token: String, base: Character) -> Int? {
-        let mapped = token.uppercased().map { character -> Character in
-            switch character {
-            case "K": return "I"
-            case "I": return "!"
-            default: return character
-            }
-        }
-        guard mapped.count == 4 else { return nil }
-
-        let codes = mapped.map { Int($0.unicodeScalars.first?.value ?? 0) }
-        let baseValue = Int(base.unicodeScalars.first?.value ?? 65)
-        let t0 = codes[0]
-        let t1 = codes[1]
-        let t2 = codes[2]
-        let t3 = codes[3]
-
-        let out3 = (baseValue - t3) + 57
-        var w9 = (t3 - baseValue) + 48
-
-        var w10: Int
-        let out2: Int
-        if t2 >= baseValue {
-            let delta = t2 - baseValue
-            w10 = delta + 48
-            w9 = (9 - delta) + w9
-            out2 = w9
-        } else {
-            let limit = t2 <= (w9 & 0xFF) ? 48 : 57
-            w9 = (limit - t2) + w9
-            w10 = t2
-            out2 = w9
-        }
-
-        let out1: Int
-        let w11: Int
-        if t1 >= baseValue {
-            let delta = t1 - baseValue
-            w11 = delta + 48
-            w10 = (9 - delta) + w10
-            out1 = w10
-        } else {
-            w11 = t1
-            w10 = ((t1 <= (w10 & 0xFF) ? 48 : 57) - t1) + w10
-            out1 = w10
-        }
-
-        let out0: Int
-        if t0 >= baseValue {
-            out0 = (baseValue - t0) + 9 + w11
-        } else {
-            out0 = ((t0 <= (w11 & 0xFF) ? 48 : 57) - t0) + w11
-        }
-
-        let checksum = floorMod(out0 + out1 + out2 - 0x90, 10)
-        guard out3 - 48 == checksum else { return nil }
-        let digits = [out0, out1, out2]
-        guard digits.allSatisfy({ (48...57).contains($0) }) else { return nil }
-        return (digits[0] - 48) * 100 + (digits[1] - 48) * 10 + (digits[2] - 48)
-    }
-
-    private static func floorMod(_ value: Int, _ other: Int) -> Int {
-        let remainder = value % other
-        return remainder < 0 ? remainder + other : remainder
     }
 
     // MARK: - Small helpers
