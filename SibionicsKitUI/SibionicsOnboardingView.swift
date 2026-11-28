@@ -398,7 +398,7 @@ struct SibionicsOnboardingView: View {
                             .font(.headline)
                             Text(SibionicsUILocalized.string(
                                 "onboarding.status.readyDetail",
-                                fallback: "Readings will appear in Trio as they arrive."
+                                fallback: "Readings will appear as they arrive."
                             ))
                             .font(.footnote)
                             .foregroundStyle(.secondary)

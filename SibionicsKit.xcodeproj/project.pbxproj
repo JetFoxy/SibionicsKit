@@ -10,10 +10,14 @@
 		0D2A2965EAE7038E0F36D636 /* SibionicsOnboardingViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4079F9615019CB97E68FE06 /* SibionicsOnboardingViewModelTests.swift */; };
 		0D3528BC6E3C858DB2B36EF1 /* SibionicsHistoryReplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A131623C04E5C45F1849A2 /* SibionicsHistoryReplay.swift */; };
 		22EE704730CA498B6A116F5A /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72085026253405A8ED3FC4E0 /* LoopKit.framework */; };
+		29E490036A9B828F809F3A92 /* SibionicsKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 666F2BDFD726DCAD3558E1F3 /* SibionicsKitUI.framework */; };
+		2BCD0811C6D7C294CD0E762B /* LoopKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7FF9DE9DCBF252291D9E1D /* LoopKitUI.framework */; };
 		2F71D3FEEF1C6CD27434513D /* SibionicsCentralTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF882CBF398CCF4664357D08 /* SibionicsCentralTransport.swift */; };
 		343FEF1C4B6697AD67B81A0E /* SibionicsKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 666F2BDFD726DCAD3558E1F3 /* SibionicsKitUI.framework */; };
+		38CF4B3ABD34B1D8A62E3943 /* SibionicsKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 83165809357B02BD558E8DB3 /* SibionicsKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		4D75DB4D5046D04F34D5DC31 /* SibionicsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 291B5FCA8AA7B06275D3A5E2 /* SibionicsSettingsView.swift */; };
 		4FB5677669FFA47EDEF88EC4 /* SibionicsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 31D5FB8609B46DA211E6D269 /* SibionicsCore */; };
+		507C0502205AA7B4B06589E7 /* SibionicsKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 83165809357B02BD558E8DB3 /* SibionicsKit.framework */; };
 		54FBACEA549835E1BEBAF30A /* SibionicsLocalized.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2753AB9916CA7F8C5EAB0B8D /* SibionicsLocalized.swift */; };
 		552B9A102214C8FDF6EEF31C /* SibionicsCentralTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8B5F42838B84EE1A29E1B0C /* SibionicsCentralTransportTests.swift */; };
 		56DEAF82DFF0AB2BEE458B6C /* SibionicsSettingsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5FEACAC014322048551DEE7 /* SibionicsSettingsViewModelTests.swift */; };
@@ -21,16 +25,20 @@
 		5B45038D1297EE31C1E1F5FC /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CAF843A08A4EBA60ABFA2323 /* Localizable.strings */; };
 		6254B41BE7787540F9E1F220 /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72085026253405A8ED3FC4E0 /* LoopKit.framework */; };
 		631904473D384E979E1C665B /* SibionicsTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22ADB6F4A3DB3EC0B0C2C5E4 /* SibionicsTransport.swift */; };
+		7569E54A9D56B587C4553B91 /* SibionicsKitPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B9A45647B3FB717AC438EE5 /* SibionicsKitPlugin.swift */; };
 		7EBD0F9C83D919B59F870B29 /* SibionicsState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B9B28C3071281056DC8566D /* SibionicsState.swift */; };
 		8079A086BFC30CFC15C53956 /* SibionicsHistoryReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7502E3EAFF502998793FE33F /* SibionicsHistoryReplayTests.swift */; };
+		81AEF28B8084CB9E0EDCB0FF /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72085026253405A8ED3FC4E0 /* LoopKit.framework */; };
 		8346B0B1089293BAE2BAE4B5 /* SibionicsCGMManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D802CC598714265AB25B8013 /* SibionicsCGMManagerTests.swift */; };
 		8EC84ABBBFD750091D9740D7 /* SibionicsQRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E55821D0847276CFFF58AE54 /* SibionicsQRScannerView.swift */; };
 		95FCEE5C0B2145A2E6C953B4 /* SibionicsCGMManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AC836B5C7C164F5CB77496C /* SibionicsCGMManager.swift */; };
 		99CCDC2D7769981BA068F2D5 /* SibionicsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = 509E6E8BA5048AC230E35D88 /* SibionicsLogger.swift */; };
 		9A28750A64667BC22DAF58FC /* SibionicsSettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 971238CA7B9B93C26A15E71E /* SibionicsSettingsViewModel.swift */; };
 		9D00E7CE3D729567BB2D24F5 /* SibionicsStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12BE9515F79E93B78606B19C /* SibionicsStateTests.swift */; };
+		A37471361B3D4B69B35D7ECB /* SibionicsKitUI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 666F2BDFD726DCAD3558E1F3 /* SibionicsKitUI.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		B0D26C8D95AF931A017E4961 /* SibionicsConnectionSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FFCA3D4F82FE9D69B4AEBFA /* SibionicsConnectionSessionTests.swift */; };
 		BD78F46A7C161CB2B3151966 /* SibionicsKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 83165809357B02BD558E8DB3 /* SibionicsKit.framework */; };
+		C1548EC5116872F1AA5CD867 /* SibionicsPluginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 743E7635EEBAEC8535EBB847 /* SibionicsPluginTests.swift */; };
 		CC3DAC63E9C7E4BF30FDE19D /* SibionicsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 2AFEDE737C9E2D7E54892A3A /* SibionicsCore */; };
 		E11B783E818D7918C33924E7 /* SibionicsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 8563041C7B86173E17CEC21F /* SibionicsCore */; };
 		E350A4C3C4256D1F0A4EA112 /* SibionicsOnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C387FDDFCC9E9D56406EA2B1 /* SibionicsOnboardingView.swift */; };
@@ -44,6 +52,20 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		0EA96FBC828119603A343178 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 15EEDC1F13DCC7102C476566 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 06DDBD0DEC8E6907F182990D;
+			remoteInfo = SibionicsKit;
+		};
+		1D314CFE246A70D01901C9AA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 15EEDC1F13DCC7102C476566 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 31C38C9E6894ACAA07F9E34A;
+			remoteInfo = SibionicsKitPlugin;
+		};
 		4B246D1FACC5833EDDB2CD50 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 15EEDC1F13DCC7102C476566 /* Project object */;
@@ -65,9 +87,28 @@
 			remoteGlobalIDString = 06DDBD0DEC8E6907F182990D;
 			remoteInfo = SibionicsKit;
 		};
+		F83835F5AE26CDF45E23C909 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 15EEDC1F13DCC7102C476566 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 81E1FC8A01FB34F280F5AAAE;
+			remoteInfo = SibionicsKitUI;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+		870442DFA83D6C1CA8899DBC /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				38CF4B3ABD34B1D8A62E3943 /* SibionicsKit.framework in Embed Frameworks */,
+				A37471361B3D4B69B35D7ECB /* SibionicsKitUI.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		C387349060E2DCBEFDECDBC8 /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -90,15 +131,17 @@
 		22ADB6F4A3DB3EC0B0C2C5E4 /* SibionicsTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsTransport.swift; sourceTree = "<group>"; };
 		2753AB9916CA7F8C5EAB0B8D /* SibionicsLocalized.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsLocalized.swift; sourceTree = "<group>"; };
 		291B5FCA8AA7B06275D3A5E2 /* SibionicsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsSettingsView.swift; sourceTree = "<group>"; };
+		2FFD0E7170D977811825CD42 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		3684C154DB965276DD4FE0C0 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
+		3B9A45647B3FB717AC438EE5 /* SibionicsKitPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsKitPlugin.swift; sourceTree = "<group>"; };
 		3B9B28C3071281056DC8566D /* SibionicsState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsState.swift; sourceTree = "<group>"; };
 		509E6E8BA5048AC230E35D88 /* SibionicsLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsLogger.swift; sourceTree = "<group>"; };
 		5A7FF9DE9DCBF252291D9E1D /* LoopKitUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = LoopKitUI.framework; sourceTree = "<group>"; };
 		666F2BDFD726DCAD3558E1F3 /* SibionicsKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SibionicsKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		72085026253405A8ED3FC4E0 /* LoopKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = LoopKit.framework; sourceTree = "<group>"; };
+		743E7635EEBAEC8535EBB847 /* SibionicsPluginTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsPluginTests.swift; sourceTree = "<group>"; };
 		7502E3EAFF502998793FE33F /* SibionicsHistoryReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsHistoryReplayTests.swift; sourceTree = "<group>"; };
 		83165809357B02BD558E8DB3 /* SibionicsKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = SibionicsKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		950EF59294D56BECCFB2E3C9 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		956E85BDFA2EE3918A93810F /* SibionicsCGMManager+UI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SibionicsCGMManager+UI.swift"; sourceTree = "<group>"; };
 		971238CA7B9B93C26A15E71E /* SibionicsSettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsSettingsViewModel.swift; sourceTree = "<group>"; };
 		A5FEACAC014322048551DEE7 /* SibionicsSettingsViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsSettingsViewModelTests.swift; sourceTree = "<group>"; };
@@ -147,6 +190,17 @@
 				BD78F46A7C161CB2B3151966 /* SibionicsKit.framework in Frameworks */,
 				343FEF1C4B6697AD67B81A0E /* SibionicsKitUI.framework in Frameworks */,
 				CC3DAC63E9C7E4BF30FDE19D /* SibionicsCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EF56D99672000438381EBF6B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				507C0502205AA7B4B06589E7 /* SibionicsKit.framework in Frameworks */,
+				29E490036A9B828F809F3A92 /* SibionicsKitUI.framework in Frameworks */,
+				81AEF28B8084CB9E0EDCB0FF /* LoopKit.framework in Frameworks */,
+				2BCD0811C6D7C294CD0E762B /* LoopKitUI.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -213,7 +267,8 @@
 		81B5D3DD6915E13E2A967F44 /* SibionicsKitPlugin */ = {
 			isa = PBXGroup;
 			children = (
-				950EF59294D56BECCFB2E3C9 /* .gitkeep */,
+				2FFD0E7170D977811825CD42 /* Info.plist */,
+				3B9A45647B3FB717AC438EE5 /* SibionicsKitPlugin.swift */,
 			);
 			path = SibionicsKitPlugin;
 			sourceTree = "<group>";
@@ -240,6 +295,7 @@
 				0FFCA3D4F82FE9D69B4AEBFA /* SibionicsConnectionSessionTests.swift */,
 				7502E3EAFF502998793FE33F /* SibionicsHistoryReplayTests.swift */,
 				D4079F9615019CB97E68FE06 /* SibionicsOnboardingViewModelTests.swift */,
+				743E7635EEBAEC8535EBB847 /* SibionicsPluginTests.swift */,
 				A5FEACAC014322048551DEE7 /* SibionicsSettingsViewModelTests.swift */,
 				12BE9515F79E93B78606B19C /* SibionicsStateTests.swift */,
 			);
@@ -293,10 +349,14 @@
 			buildConfigurationList = 061FDC75FC24F91CAD854C55 /* Build configuration list for PBXNativeTarget "SibionicsKitPlugin" */;
 			buildPhases = (
 				CBD442D77D7A02EE05571AC1 /* Sources */,
+				EF56D99672000438381EBF6B /* Frameworks */,
+				870442DFA83D6C1CA8899DBC /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				670D09E0D4CA34E7CCB5C996 /* PBXTargetDependency */,
+				F4BB02E550AA9DC15E5B8427 /* PBXTargetDependency */,
 			);
 			name = SibionicsKitPlugin;
 			packageProductDependencies = (
@@ -339,6 +399,7 @@
 			dependencies = (
 				73E5B276F78F2F8689FA9361 /* PBXTargetDependency */,
 				FC635F6F049B4B32B9407431 /* PBXTargetDependency */,
+				E6922C0406D556B9FF460304 /* PBXTargetDependency */,
 			);
 			name = SibionicsKitTests;
 			packageProductDependencies = (
@@ -426,6 +487,7 @@
 				B0D26C8D95AF931A017E4961 /* SibionicsConnectionSessionTests.swift in Sources */,
 				8079A086BFC30CFC15C53956 /* SibionicsHistoryReplayTests.swift in Sources */,
 				0D2A2965EAE7038E0F36D636 /* SibionicsOnboardingViewModelTests.swift in Sources */,
+				C1548EC5116872F1AA5CD867 /* SibionicsPluginTests.swift in Sources */,
 				56DEAF82DFF0AB2BEE458B6C /* SibionicsSettingsViewModelTests.swift in Sources */,
 				9D00E7CE3D729567BB2D24F5 /* SibionicsStateTests.swift in Sources */,
 			);
@@ -450,12 +512,18 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7569E54A9D56B587C4553B91 /* SibionicsKitPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		670D09E0D4CA34E7CCB5C996 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 06DDBD0DEC8E6907F182990D /* SibionicsKit */;
+			targetProxy = 0EA96FBC828119603A343178 /* PBXContainerItemProxy */;
+		};
 		73E5B276F78F2F8689FA9361 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 06DDBD0DEC8E6907F182990D /* SibionicsKit */;
@@ -465,6 +533,16 @@
 			isa = PBXTargetDependency;
 			target = 06DDBD0DEC8E6907F182990D /* SibionicsKit */;
 			targetProxy = E3BAE3B531549B279DC385D9 /* PBXContainerItemProxy */;
+		};
+		E6922C0406D556B9FF460304 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 31C38C9E6894ACAA07F9E34A /* SibionicsKitPlugin */;
+			targetProxy = 1D314CFE246A70D01901C9AA /* PBXContainerItemProxy */;
+		};
+		F4BB02E550AA9DC15E5B8427 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 81E1FC8A01FB34F280F5AAAE /* SibionicsKitUI */;
+			targetProxy = F83835F5AE26CDF45E23C909 /* PBXContainerItemProxy */;
 		};
 		FC635F6F049B4B32B9407431 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -532,6 +610,12 @@
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SibionicsKitPlugin/Info.plist;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -622,6 +706,12 @@
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SibionicsKitPlugin/Info.plist;
 				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

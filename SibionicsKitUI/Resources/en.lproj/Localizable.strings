@@ -139,7 +139,7 @@
 "onboarding.status.restoring" = "Restoring history";
 "onboarding.status.restoringDetail" = "The sensor's stored history is downloading. No readings are shown until this finishes. You can close this screen; the restore continues.";
 "onboarding.status.ready" = "Sensor connected";
-"onboarding.status.readyDetail" = "Readings will appear in Trio as they arrive.";
+"onboarding.status.readyDetail" = "Readings will appear as they arrive.";
 "onboarding.status.failed" = "The sensor could not start";
 "onboarding.status.restoreHistory" = "Restore sensor history";
 "onboarding.status.warmupNoEnd" = "Readings start after the warm-up (about %ld hours).";

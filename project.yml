@@ -66,7 +66,18 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.loopkit.SibionicsKitPlugin
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: SibionicsKitPlugin/Info.plist
         WRAPPER_EXTENSION: loopplugin
+    dependencies:
+      - target: SibionicsKit
+        embed: true
+      - target: SibionicsKitUI
+        embed: true
+      - framework: LoopKit.framework
+        embed: false
+      - framework: LoopKitUI.framework
+        embed: false
 
   SibionicsKitTests:
     type: bundle.unit-test
@@ -79,4 +90,7 @@ targets:
     dependencies:
       - target: SibionicsKit
       - target: SibionicsKitUI
+      - target: SibionicsKitPlugin
+        link: false
+        embed: false
       - package: SibionicsCore
