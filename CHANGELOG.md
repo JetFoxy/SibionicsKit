@@ -17,7 +17,9 @@ prerelease for review and simulator use only.
 - Five variants: GS1 EU, Hematonix, GS1 CN, SiBionics 2 and GS3, each with its own
   application identifier and registration key.
 - QR and label setup, including the 14-character probe code for SiBionics 2, with variant
-  detection and explicit confirmation while a variant is experimental.
+  detection and explicit confirmation while a variant is experimental. The scanner accepts
+  the GS1 data matrix and a QR print of the same payload, and the serial or the full code can
+  be typed when the camera is unavailable.
 - The recovered vendor conversion pipeline, in its own directory with its own NOTICE, behind a
   stock wrapper that follows the Kotlin five-sample correction cadence and persists a snapshot
   so a restart continues from the same state.
@@ -35,6 +37,11 @@ prerelease for review and simulator use only.
 - No calibration engine and no calibration UI. Fingerstick calibration is not supported;
   values come from the sensor's factory pipeline.
 - Warm-up is 120 minutes and applies to every variant.
+- The SiBionics 2 maintenance reset is off by default. When it is turned on in settings, a due
+  reminder is shown and sent as a CGM event, can be postponed for two hours, and the reset is
+  written automatically only inside the comfort gate and only after the reminder has been
+  visible for that window. A forced decision at the end of the expected lifetime is a warning
+  for the user, never an automatic write.
 - Official lifetimes are 14 days for GS1 EU, Hematonix, GS1 CN and GS3, and 22 days for
   SiBionics 2. Nothing advertises wear beyond them; the matrix records how long the driver
   treats a session as valid.
