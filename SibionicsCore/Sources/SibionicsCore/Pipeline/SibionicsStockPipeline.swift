@@ -2,11 +2,15 @@ import Foundation
 
 /// One value per minute from the vendor stock conversion pipeline.
 ///
-/// The generated cores only emit on their five-sample correction refresh. This
-/// wrapper mirrors the Kotlin driver: the correction delta from a refresh is
-/// carried onto the minutes in between, so a valid one-minute sample still
-/// produces a value. A sample before the first refresh, an invalid raw value,
-/// or a non-finite temperature produces `nil`.
+/// The wrapper follows the Kotlin driver's five-sample correction cadence and
+/// carries the correction delta onto the minutes in between. It deliberately
+/// diverges in two places: it returns `nil` before the first usable correction
+/// (Kotlin emits the rounded raw sample), and it returns `nil` and clears the
+/// carried delta when a refresh candidate is non-finite (Kotlin clears the
+/// delta and emits the rounded raw sample). Both exist because a raw 29 mmol/L
+/// sample is about 522 mg/dL, which must never reach Trio's loop; the manager
+/// treats `nil` as "no sample" (R36). An invalid raw value or a non-finite
+/// temperature also produces `nil`.
 ///
 /// The output is mg/dL, converted with the Kotlin constant `18.0`. Nothing here
 /// clamps, rounds or floors: plausibility limits and display rounding belong to
@@ -36,6 +40,19 @@ public final class SibionicsStockPipeline {
         self.core = Self.makeCore(variant: variant, sensitivity: sensitivity)
     }
 
+    /// Deterministic seam for tests that need to script core candidates.
+    init(
+        sensorID: String,
+        variant: SibionicsVariant,
+        sensitivity: Float,
+        core: any SibionicsStockCore
+    ) {
+        self.sensorID = sensorID
+        self.family = variant
+        self.sensitivity = sensitivity
+        self.core = core
+    }
+
     /// Feeds one one-minute sample and returns mg/dL, or `nil` for no value.
     public func process(_ reading: SibionicsReading) -> Float? {
         guard reading.rawMmol.isFinite, reading.rawMmol > 0 else { return nil }
@@ -46,6 +63,11 @@ public final class SibionicsStockPipeline {
             reading.temperatureC,
             Int32(clamping: reading.index)
         )
+
+        if let candidate, !candidate.isFinite {
+            deltaMmol = .nan
+            return nil
+        }
 
         let displayMmol: Float
         if let candidate, Self.isUsableCandidate(candidate) {
@@ -144,7 +166,7 @@ public final class SibionicsStockPipeline {
 
 /// The two generated cores expose the same stock surface; this seam lets the
 /// wrapper swap a restored core without duplicating the cadence logic.
-private protocol SibionicsStockCore: AnyObject {
+protocol SibionicsStockCore: AnyObject {
     func process(_ rawMmol: Float, _ temperatureC: Float, _ index: Int32) -> Float?
     func snapshot() -> ByteBuffer
     func restore(_ snapshot: ByteBuffer?) -> Bool

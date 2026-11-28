@@ -199,6 +199,58 @@ final class SibionicsStockPipelineTests: XCTestCase {
         )
     }
 
+    // MARK: - Non-finite candidate
+
+    func testNonFiniteCandidateYieldsNilAndClearsDelta() throws {
+        let pipeline = SibionicsStockPipeline(
+            sensorID: "non-finite",
+            variant: .chinese,
+            sensitivity: 1.40,
+            core: ScriptedCore([10.0, nil, .nan, nil])
+        )
+
+        XCTAssertEqual(
+            Double(try XCTUnwrap(pipeline.process(reading(index: 5, raw: 8, temp: 33)))),
+            10.0 * 18.0,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            Double(try XCTUnwrap(pipeline.process(reading(index: 6, raw: 8, temp: 33)))),
+            10.0 * 18.0,
+            accuracy: 0.01
+        )
+
+        XCTAssertNil(pipeline.process(reading(index: 10, raw: 8, temp: 33)))
+        XCTAssertNil(
+            pipeline.process(reading(index: 11, raw: 8, temp: 33)),
+            "a NaN candidate must clear the carried delta"
+        )
+    }
+
+    func testRecoveryAfterNonFiniteCandidateUsesFreshDelta() throws {
+        let pipeline = SibionicsStockPipeline(
+            sensorID: "non-finite-recovery",
+            variant: .chinese,
+            sensitivity: 1.40,
+            core: ScriptedCore([10.0, .infinity, 12.0, nil])
+        )
+
+        _ = try XCTUnwrap(pipeline.process(reading(index: 5, raw: 8, temp: 33)))
+        XCTAssertNil(pipeline.process(reading(index: 10, raw: 8, temp: 33)))
+        XCTAssertEqual(
+            Double(try XCTUnwrap(pipeline.process(reading(index: 15, raw: 7, temp: 33)))),
+            12.0 * 18.0,
+            accuracy: 0.01,
+            "recovery must use the new candidate, not the stale delta"
+        )
+        XCTAssertEqual(
+            Double(try XCTUnwrap(pipeline.process(reading(index: 16, raw: 7, temp: 33)))),
+            12.0 * 18.0,
+            accuracy: 0.01,
+            "the minute after recovery must carry the fresh 5.0 delta, not the stale 2.0"
+        )
+    }
+
     // MARK: - Family selection
 
     func testV116ASelectsTheV116ACore() throws {
@@ -348,6 +400,32 @@ final class SibionicsStockPipelineTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Scripts core candidates so the wrapper's non-finite handling can be
+    /// exercised deterministically; the real cores are covered by the golden
+    /// vectors.
+    private final class ScriptedCore: SibionicsStockCore {
+        private let outputs: [Float?]
+        private var cursor = 0
+
+        init(_ outputs: [Float?]) {
+            self.outputs = outputs
+        }
+
+        func process(_ rawMmol: Float, _ temperatureC: Float, _ index: Int32) -> Float? {
+            guard cursor < outputs.count else { return nil }
+            defer { cursor += 1 }
+            return outputs[cursor]
+        }
+
+        func snapshot() -> ByteBuffer {
+            ByteBuffer([])
+        }
+
+        func restore(_ snapshot: ByteBuffer?) -> Bool {
+            false
+        }
+    }
 
     private func loadFixture(_ name: String) throws -> [GoldenVector] {
         let url = try XCTUnwrap(
