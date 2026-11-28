@@ -31,8 +31,9 @@ Numeric contract (docs/superpowers/specs/2026-11-28-sibionicskit-design.md):
   Long.toInt()          -> Int32(truncatingIfNeeded:) truncating
   Double/Float.toInt()  -> clampToInt32(...)          Kotlin clamps, Swift traps
   Double/Float.toLong() -> clampToInt64(...)
-  Integer.compareUnsigned -> uLt/uLe/uGt/uGe on UInt32 bit patterns
+  Integer.compareUnsigned -> compareUnsigned(...) (UInt32 bit-pattern compare)
   kotlin.math.exp/abs   -> Foundation.exp / Swift abs
+  kotlin.math.pow(x, y) / x.pow(y) -> Foundation.pow(...) (Float stays Float)
   Kotlin source parens are preserved verbatim, because grouping decides the result
   of the wrapping integer arithmetic and the Float truncations.
   ByteArray             -> ByteBuffer (heap buffer, reference semantics: the
@@ -46,7 +47,11 @@ Numeric contract (docs/superpowers/specs/2026-11-28-sibionicskit-design.md):
 
 Declarations named in RUNTIME_SKIP are the shared helper preamble. They are skipped
 by name and provided by VendorRuntime.swift, which this script also emits next to
-the output; the runtime mirrors the Kotlin preamble line for line.
+the output; the runtime mirrors the Kotlin preamble line for line. Skipping is not
+by name alone: each skipped declaration's token stream must match the recorded
+preamble digest and its signature must match RUNTIME_FUNCS, so a core with a
+different `f32`, `b`, `sBorrow4` or reader aborts instead of silently borrowing
+V115G's helpers. The runtime header records that preamble digest.
 
 File-specific rules (only these; both are required by the task, not by taste):
   * RENAMES gives the two top-level production types a Sibionics prefix:
@@ -126,6 +131,7 @@ RUNTIME_FUNCS = {
     "uGe": (["Int32", "Int32"], "Bool"),
     "sBorrow4": (["Int32", "Int32"], "Bool"),
     "u64ToDouble": (["Int64"], "Double"),
+    "compareUnsigned": (["Int32", "Int32"], "Int32"),
     "readI32": (["Ptr"], "Int32"),
     "readI64": (["Ptr"], "Int64"),
     "readF32": (["Ptr"], "Double"),
@@ -138,6 +144,12 @@ RUNTIME_FUNCS = {
 
 MODIFIERS = {"private", "internal", "public", "protected", "const", "final", "open", "override"}
 DECL_START = MODIFIERS | {"fun", "class", "data", "object", "val", "var", "init", "companion"}
+
+# The digest below is over the token stream of the whole skipped set (names
+# sorted), so a body change in any helper aborts. Both V115G and V116A declare
+# exactly this preamble; a new core with different helpers must update
+# VendorRuntime.swift and this digest together, on purpose.
+RUNTIME_PREAMBLE_SHA256 = "05077db062898bbdad4fe43af1ff54886bad8e95b4c6a6940341e44b4c019408"
 
 # Kotlin precedence, loosest first: disjunction, conjunction, equality,
 # comparison, named checks (`in`), range, additive, multiplicative.
@@ -289,6 +301,7 @@ class Parser:
         self.i = 0
         self.comments = comments
         self.comment_index = 0
+        self.skipped = []
 
     # -- token helpers ------------------------------------------------------
     def peek(self, k: int = 0) -> Token:
@@ -387,8 +400,11 @@ class Parser:
     def parse_declaration(self):
         line = self.peek().line
         leading = self.take_leading(line)
-        if self.declaration_name() in RUNTIME_SKIP:
+        name = self.declaration_name()
+        if name in RUNTIME_SKIP:
+            start = self.i
             self.skip_declaration()
+            self.skipped.append((name, self.toks[start:self.i]))
             return [("comment_decl", comment) for comment in leading]
         mods = set()
         while self.peek().kind == "ident" and self.peek().text in MODIFIERS:
@@ -907,9 +923,17 @@ def infer(expr, scope: dict, tables: Tables):
             return infer(args[0], scope, tables)
         if qualified == "kotlin.math.exp":
             return "Double"
+        if qualified == "kotlin.math.pow":
+            return "Float" if any(infer(a, scope, tables) == "Float" for a in args) else "Double"
+        if qualified == "Integer.compareUnsigned":
+            return "Int32"
         if callee[0] == "member":
             recv = infer(callee[1], scope, tables)
             name = callee[2]
+            if name == "pow":
+                if recv not in FLOAT_TYPES:
+                    raise TranslationError(f"cannot type pow() on {recv!r}")
+                return recv
             if name == "toInt":
                 return "Int32"
             if name == "toLong":
@@ -1476,6 +1500,12 @@ class Emitter:
         if name in ("kotlin.math.abs", "kotlin.math.exp"):
             function = "abs" if name.endswith("abs") else "Foundation.exp"
             return f"{function}({self.arg(args[0])})"
+        if name == "kotlin.math.pow":
+            return self.pow(args, None)
+        if name == "Integer.compareUnsigned":
+            if len(args) != 2:
+                raise TranslationError("Integer.compareUnsigned takes exactly two arguments")
+            return f"compareUnsigned({self.arg(args[0])}, {self.arg(args[1])})"
         if callee[0] == "member":
             return self.method_call(callee[1], callee[2], args)
         if name is None:
@@ -1532,6 +1562,8 @@ class Emitter:
             return self.conversion(recv_type, name, recv)
         if name == "isNaN":
             return f"({self.expr(recv)}).isNaN"
+        if name == "pow":
+            return self.pow(args, recv)
         if name == "plus":
             return f"{self.expr(recv)}.plus({self.arg(args[0])})"
         if name in ("copyInto", "fill"):
@@ -1549,6 +1581,28 @@ class Emitter:
             if name in methods:
                 return f"{self.expr(recv)}.{name}({', '.join(self.arg(a, label=True) for a in args)})"
         raise TranslationError(f"unsupported method call {name!r} on {recv_type!r}")
+
+    def pow(self, args, recv=None) -> str:
+        if recv is not None:
+            if len(args) != 1:
+                raise TranslationError(f"method pow() takes one argument, got {len(args)}")
+            recv_type = infer(recv, self.cur_scope(), self.tables)
+            if recv_type not in FLOAT_TYPES:
+                raise TranslationError(f"cannot type pow() on {recv_type!r}")
+            call = f"Foundation.pow({self._to_double(recv)}, {self._to_double(args[0])})"
+            return f"Float({call})" if recv_type == "Float" else call
+        if len(args) != 2:
+            raise TranslationError(f"kotlin.math.pow() takes two arguments, got {len(args)}")
+        call = f"Foundation.pow({self._to_double(args[0])}, {self._to_double(args[1])})"
+        if any(infer(a, self.cur_scope(), self.tables) == "Float" for a in args):
+            return f"Float({call})"
+        return call
+
+    def _to_double(self, arg) -> str:
+        rendered = self.arg(arg)
+        if infer(arg, self.cur_scope(), self.tables) == "Float":
+            return f"Double({rendered})"
+        return rendered
 
     def conversion(self, recv_type, name, recv) -> str:
         value = self.expr(recv)
@@ -1586,8 +1640,7 @@ class Emitter:
 # ---------------------------------------------------------------------------
 
 RUNTIME_SOURCE = """\
-// GENERATED — do not edit.
-// Translator: Scripts/port-vendor-cores.py {version}
+{header}\
 // Shared runtime for the generated vendor cores. Mirrors the Kotlin preamble
 // (Ptr, b, C_DONE, f32, uLt/uLe/uGt/uGe, sBorrow4, the little-endian readers and
 // writers) and adds the value-type conversions the numeric contract requires.
@@ -1608,7 +1661,7 @@ final class ByteBuffer {{
         self.bytes = [UInt8](repeating: 0, count: Int(count))
     }}
 
-    var count: Int {{ bytes.count }}
+    var count: Int32 {{ Int32(bytes.count) }}
 
     var isEmpty: Bool {{ bytes.isEmpty }}
 
@@ -1660,6 +1713,15 @@ func uLe(_ a: Int32, _ b: Int32) -> Bool {{ UInt32(bitPattern: a) <= UInt32(bitP
 func uGt(_ a: Int32, _ b: Int32) -> Bool {{ UInt32(bitPattern: a) > UInt32(bitPattern: b) }}
 
 func uGe(_ a: Int32, _ b: Int32) -> Bool {{ UInt32(bitPattern: a) >= UInt32(bitPattern: b) }}
+
+/// Kotlin `Integer.compareUnsigned(a, b)`: -1, 0 or 1 from the UInt32 bit patterns.
+func compareUnsigned(_ a: Int32, _ b: Int32) -> Int32 {{
+    let left = UInt32(bitPattern: a)
+    let right = UInt32(bitPattern: b)
+    if left < right {{ return -1 }}
+    if left > right {{ return 1 }}
+    return 0
+}}
 
 func sBorrow4(_ a: Int32, _ b: Int32) -> Bool {{
     let r = a &- b
@@ -1745,8 +1807,127 @@ func clampToInt64(_ value: Float) -> Int64 {{
 """
 
 
-def runtime_source(version: str) -> str:
-    return RUNTIME_SOURCE.format(version=version)
+def _runtime_decl_signature(name: str, tokens) -> None:
+    """Reject a skipped declaration whose shape disagrees with the runtime."""
+    texts = [token.text for token in tokens]
+    index = 0
+    while index < len(texts) and texts[index] in MODIFIERS:
+        index += 1
+    if name == "Ptr":
+        if texts[index] == "data":
+            index += 1
+        if texts[index] != "class":
+            raise TranslationError(
+                f"shared preamble mismatch: runtime type {name!r} is not a class"
+            )
+        return
+    if name == "C_DONE":
+        if texts[index] != "val" or texts[index + 1] != name:
+            raise TranslationError(
+                f"shared preamble mismatch: runtime constant {name!r} is not a val"
+            )
+        if texts[index + 2] == ":":
+            actual = KOTLIN_TO_SWIFT_TYPE.get(texts[index + 3], texts[index + 3])
+        else:
+            actual = RUNTIME_CONSTANTS[name]
+        if actual != RUNTIME_CONSTANTS[name]:
+            raise TranslationError(
+                f"shared preamble mismatch: {name}: {actual}, runtime has "
+                f"{RUNTIME_CONSTANTS[name]}"
+            )
+        return
+    if texts[index] != "fun" or texts[index + 1] != name or texts[index + 2] != "(":
+        raise TranslationError(
+            f"shared preamble mismatch: runtime helper {name!r} is not a fun"
+        )
+    index += 3
+    params = []
+    while index < len(texts) and texts[index] != ")":
+        if texts[index] in ("val", "var"):
+            index += 1
+        index += 1  # parameter name
+        if index >= len(texts) or texts[index] != ":":
+            raise TranslationError(
+                f"shared preamble mismatch: {name}: malformed parameter list"
+            )
+        index += 1
+        type_name = texts[index]
+        index += 1
+        params.append(KOTLIN_TO_SWIFT_TYPE.get(type_name, type_name))
+        if index < len(texts) and texts[index] == "=":
+            depth = 0
+            while index < len(texts):
+                token = texts[index]
+                if token in ("(", "[", "{"):
+                    depth += 1
+                elif token in (")", "]", "}"):
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif token == "," and depth == 0:
+                    break
+                index += 1
+        if index < len(texts) and texts[index] == ",":
+            index += 1
+    if index >= len(texts) or texts[index] != ")":
+        raise TranslationError(
+            f"shared preamble mismatch: {name}: unterminated parameter list"
+        )
+    index += 1
+    returns = "Void"
+    if index < len(texts) and texts[index] == ":":
+        returns = KOTLIN_TO_SWIFT_TYPE.get(texts[index + 1], texts[index + 1])
+    expected = RUNTIME_FUNCS[name]
+    if (params, returns) != expected:
+        raise TranslationError(
+            f"shared preamble mismatch: {name}({', '.join(params)}) -> {returns}, "
+            f"runtime has ({', '.join(expected[0])}) -> {expected[1]}"
+        )
+
+
+def validate_runtime_preamble(skipped) -> str | None:
+    """Fail when the input's shared helpers are not the ones the runtime provides."""
+    if not skipped:
+        return None
+    names = [name for name, _tokens in skipped]
+    if len(names) != len(set(names)):
+        raise TranslationError("shared preamble mismatch: a runtime helper is declared twice")
+    missing = RUNTIME_SKIP - set(names)
+    if missing:
+        raise TranslationError(
+            "shared preamble mismatch: missing runtime helper(s): "
+            + ", ".join(sorted(missing))
+        )
+    signatures = {}
+    for name, tokens in skipped:
+        _runtime_decl_signature(name, tokens)
+        signatures[name] = " ".join(token.text for token in tokens)
+    payload = "\n".join(f"{name} {signatures[name]}" for name in sorted(signatures))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    if digest != RUNTIME_PREAMBLE_SHA256:
+        raise TranslationError(
+            f"shared preamble mismatch: sha256 {digest}, expected "
+            f"{RUNTIME_PREAMBLE_SHA256}; VendorRuntime.swift no longer matches this "
+            "source (update both together if the preamble changed on purpose)"
+        )
+    return digest
+
+
+def runtime_source(version: str, preamble_digest: str | None = None) -> str:
+    if preamble_digest is None:
+        source = "// Source: shared Kotlin preamble, sha256 unavailable\n"
+    else:
+        source = (
+            "// Source: shared Kotlin preamble declared by the generated cores, "
+            f"sha256 {preamble_digest}\n"
+        )
+    header = (
+        "// GENERATED — do not edit.\n"
+        f"{source}"
+        f"// Translator: Scripts/port-vendor-cores.py {version}\n"
+        "\n"
+    )
+    return RUNTIME_SOURCE.format(header=header)
 
 
 # ---------------------------------------------------------------------------
@@ -1779,11 +1960,14 @@ def header_for(source_label: str, commit: str, digest: str, version: str) -> str
 def translate(source_text: str, source_label: str, commit: str, version: str):
     digest = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
     tokens, comments = tokenize(strip_prologue(source_text))
-    decls = Parser(tokens, comments).parse_file()
+    parser = Parser(tokens, comments)
+    decls = parser.parse_file()
+    preamble_digest = validate_runtime_preamble(parser.skipped)
     emitter = Emitter(header_for(source_label, commit, digest, version))
     output = emitter.emit_file(decls)
     stats = {
         "sha256": digest,
+        "preamble_sha256": preamble_digest,
         "declarations": len(decls),
         "lines": output.count("\n"),
         "functions": sum(1 for d in decls if d[0] == "fun"),
@@ -1825,7 +2009,7 @@ def main(argv) -> int:
     output, stats = translate(
         source_text, args.source_label or args.source, args.commit, TRANSLATOR_VERSION
     )
-    runtime = runtime_source(TRANSLATOR_VERSION)
+    runtime = runtime_source(TRANSLATOR_VERSION, stats["preamble_sha256"])
 
     out_path = Path(args.output)
     runtime_path = out_path.with_name(RUNTIME_FILENAME)

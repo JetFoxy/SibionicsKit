@@ -1,5 +1,7 @@
 // GENERATED — do not edit.
+// Source: shared Kotlin preamble declared by the generated cores, sha256 05077db062898bbdad4fe43af1ff54886bad8e95b4c6a6940341e44b4c019408
 // Translator: Scripts/port-vendor-cores.py v0.1
+
 // Shared runtime for the generated vendor cores. Mirrors the Kotlin preamble
 // (Ptr, b, C_DONE, f32, uLt/uLe/uGt/uGe, sBorrow4, the little-endian readers and
 // writers) and adds the value-type conversions the numeric contract requires.
@@ -20,7 +22,7 @@ final class ByteBuffer {
         self.bytes = [UInt8](repeating: 0, count: Int(count))
     }
 
-    var count: Int { bytes.count }
+    var count: Int32 { Int32(bytes.count) }
 
     var isEmpty: Bool { bytes.isEmpty }
 
@@ -72,6 +74,15 @@ func uLe(_ a: Int32, _ b: Int32) -> Bool { UInt32(bitPattern: a) <= UInt32(bitPa
 func uGt(_ a: Int32, _ b: Int32) -> Bool { UInt32(bitPattern: a) > UInt32(bitPattern: b) }
 
 func uGe(_ a: Int32, _ b: Int32) -> Bool { UInt32(bitPattern: a) >= UInt32(bitPattern: b) }
+
+/// Kotlin `Integer.compareUnsigned(a, b)`: -1, 0 or 1 from the UInt32 bit patterns.
+func compareUnsigned(_ a: Int32, _ b: Int32) -> Int32 {
+    let left = UInt32(bitPattern: a)
+    let right = UInt32(bitPattern: b)
+    if left < right { return -1 }
+    if left > right { return 1 }
+    return 0
+}
 
 func sBorrow4(_ a: Int32, _ b: Int32) -> Bool {
     let r = a &- b
