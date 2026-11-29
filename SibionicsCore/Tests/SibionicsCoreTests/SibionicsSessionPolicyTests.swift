@@ -357,6 +357,62 @@ final class SibionicsSessionPolicyTests: XCTestCase {
         )
     }
 
+    // MARK: - Fresh-pairing fast-forward
+
+    func testEstimatedCurrentIndexAddsElapsedMinutes() {
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+
+        // Two days of wear behind the page.
+        XCTAssertEqual(
+            SibionicsSessionPolicy.estimatedCurrentIndex(
+                newestIndex: 1440,
+                newestEventTime: now.addingTimeInterval(-2 * 24 * 60 * 60),
+                now: now
+            ),
+            1440 + 2 * 24 * 60
+        )
+
+        // Five minutes behind.
+        XCTAssertEqual(
+            SibionicsSessionPolicy.estimatedCurrentIndex(
+                newestIndex: 100,
+                newestEventTime: now.addingTimeInterval(-5 * 60),
+                now: now
+            ),
+            105
+        )
+
+        // A page ahead of the clock never moves the index back.
+        XCTAssertEqual(
+            SibionicsSessionPolicy.estimatedCurrentIndex(
+                newestIndex: 100,
+                newestEventTime: now.addingTimeInterval(10 * 60),
+                now: now
+            ),
+            100
+        )
+    }
+
+    func testStaleBackfillWindowIsThirtyMinutes() {
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        let window = SibionicsSessionPolicy.backfillFreshnessWindow
+        XCTAssertEqual(window, 30 * 60)
+
+        XCTAssertFalse(SibionicsSessionPolicy.isStaleBackfill(eventTime: now, now: now))
+        XCTAssertFalse(
+            SibionicsSessionPolicy.isStaleBackfill(
+                eventTime: now.addingTimeInterval(-window),
+                now: now
+            )
+        )
+        XCTAssertTrue(
+            SibionicsSessionPolicy.isStaleBackfill(
+                eventTime: now.addingTimeInterval(-window - 1),
+                now: now
+            )
+        )
+    }
+
     // MARK: - The remaining ported rules
 
     func testRebaseOnlyBeforeAStartExists() {

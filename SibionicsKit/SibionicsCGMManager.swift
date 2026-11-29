@@ -64,6 +64,14 @@ public struct SibionicsLifecycleProgress: DeviceLifecycleProgress, Equatable {
 /// clock. `isReplayingHistory` and `historyReplayProgress` are the public seams
 /// the UI uses to show progress instead of a reading.
 ///
+/// **Fresh pairing.** A state with neither a cursor nor a start was just paired,
+/// and the sensor answers from its first minute. When that page is already days
+/// old the manager asks once for the index that corresponds to now instead of
+/// draining the whole wear; whatever the sensor still flushes from the old
+/// series is journaled but not published, and the first page inside the recent
+/// window publishes normally. A pairing with a cursor keeps the replay path
+/// untouched.
+///
 /// **Reset.** The SIBIONICS2 maintenance reset is off for a sensor this build
 /// has never driven: a fresh state starts with
 /// ``SibionicsResetPolicy/defaultDays`` and only an explicit settings toggle
@@ -167,6 +175,13 @@ public final class SibionicsCGMManager: CGMManager {
     /// connection rebuilds the wear from the sensor's first minute; until that
     /// replay is contiguous nothing may be published from the cold pipeline.
     private var pendingUpgradeReplay = false
+    /// A fresh pairing has no cursor and no start, so the sensor answers from
+    /// its first minute. That is a legitimate wear only when it is recent; a
+    /// days-old page may be skipped once, to the index that corresponds to now.
+    private var mayFastForwardFreshPairing = false
+    /// The fast-forward was sent and the sensor is still flushing the wear's
+    /// beginning. Those pages are journaled but never published.
+    private var suppressingBackfillPages = false
 
     /// The highest index seen on any arriving page, monotone for one wear and
     /// persisted. It is never lowered by a history request, so it is where the
@@ -316,6 +331,12 @@ public final class SibionicsCGMManager: CGMManager {
         // the first connection downloads the wear from its first minute.
         self.pendingUpgradeReplay = journalSamples.isEmpty
             && (restoredState.lastIndex ?? 0) > 0
+        // Without a cursor or a known start this is a fresh pairing: it alone
+        // may skip the wear's beginning for the current index instead of
+        // draining it. A persisted start means the wear is already tracked and
+        // its replay is the legitimate path.
+        self.mayFastForwardFreshPairing = restoredState.lastIndex == nil
+            && restoredState.sessionStart == nil
 
         // A reset sent shortly before this launch is still inside its backoff;
         // relaunching the app must not write it again.
@@ -853,6 +874,15 @@ public final class SibionicsCGMManager: CGMManager {
     /// the live frontier.** A replay page is journalled and fed, never
     /// published — not a best-effort value and not its newest entry.
     ///
+    /// A fresh pairing (no persisted cursor) has no such frontier, so its first
+    /// page can be the wear's first minute, days old. Asking for that whole
+    /// backfill would take minutes and chart nothing: the manager jumps once to
+    /// the index that corresponds to now (``SibionicsSessionPolicy/estimatedCurrentIndex(newestIndex:newestEventTime:now:)``),
+    /// journals whatever the sensor still flushes from the old series without
+    /// publishing it, and resumes publication on the first page inside the
+    /// recent window. A pairing with a cursor is the gap/upgrade replay path and
+    /// is left untouched.
+    ///
     /// Returns true when a published reading changed the visible status.
     @discardableResult
     private func ingest(_ data: Data, history: Bool) -> Bool {
@@ -882,6 +912,7 @@ public final class SibionicsCGMManager: CGMManager {
         // old watermark belongs to the previous wear, and the new wear starts at
         // index 1, so there is no index anchor for its replay.
         if !wasRestoring, session.status == .restoringHistory {
+            mayFastForwardFreshPairing = false
             liveWatermarkIndex = nil
             beginHistoryReplay(clearJournal: true, reason: "restart")
             publishedIndices.removeAll()
@@ -894,6 +925,45 @@ public final class SibionicsCGMManager: CGMManager {
             liveWatermarkIndex = max(liveWatermarkIndex ?? newest, newest)
         }
         refineSessionStartFromReplay(ordered, now: now)
+
+        // A fresh pairing asked from index 0, so the sensor answered with the
+        // beginning of its wear. Those minutes are days old: request the index
+        // that corresponds to now once, and consume nothing from the backfill.
+        // A page that starts mid-series keeps the replay path below: the
+        // vendor pipeline cannot begin there either.
+        let startsAtWearBeginning = (ordered.first?.index ?? Int.max) <= 1
+        if mayFastForwardFreshPairing {
+            mayFastForwardFreshPairing = false
+            if startsAtWearBeginning,
+               let newest = ordered.last,
+               SibionicsSessionPolicy.isStaleBackfill(eventTime: newest.eventTime, now: now) {
+                let target = SibionicsSessionPolicy.estimatedCurrentIndex(
+                    newestIndex: newest.index,
+                    newestEventTime: newest.eventTime,
+                    now: now
+                )
+                if target > newest.index {
+                    requestHistory(from: target)
+                    pipelineFrontier = target - 1
+                    suppressingBackfillPages = true
+                    SibionicsLogger.info("fast-forwarded history to index \(target)")
+                }
+            }
+        }
+
+        // Pages the sensor had already queued still describe the abandoned
+        // backfill. Keep them for the journal, publish none of them, and resume
+        // normal publication on the page that reaches the recent window.
+        if suppressingBackfillPages {
+            journalPage(ordered)
+            if let newest = ordered.last,
+               !SibionicsSessionPolicy.isStaleBackfill(eventTime: newest.eventTime, now: now) {
+                suppressingBackfillPages = false
+                pipelineFrontier = (ordered.first?.index ?? newest.index) - 1
+                statusChanged = process(ordered, now: now) || statusChanged
+            }
+            return statusChanged
+        }
 
         if historyReplay != nil {
             statusChanged = ingestReplayPage(ordered, now: now) || statusChanged
@@ -993,6 +1063,24 @@ public final class SibionicsCGMManager: CGMManager {
         guard index != lastRequestedHistoryIndex else { return }
         lastRequestedHistoryIndex = index
         requestHistory(from: index)
+    }
+
+    /// Append one page to the journal without feeding the pipeline or
+    /// publishing it. The fast-forward path uses it for the abandoned backfill,
+    /// which a later rebuild still needs.
+    private func journalPage(_ readings: [SibionicsReading]) {
+        guard !readings.isEmpty else { return }
+        let sources = readings.map { reading in
+            SibionicsSourceSample(
+                index: reading.index,
+                timestamp: reading.eventTime,
+                rawMmol: reading.rawMmol,
+                temperatureC: reading.temperatureC,
+                impedance: reading.impedance,
+                variant: state.variant
+            )
+        }
+        mutate(samples: sources) { _ in }
     }
 
     /// Feed one page to the live pipeline and publish what the rules allow.
@@ -1140,6 +1228,9 @@ public final class SibionicsCGMManager: CGMManager {
     ///   - reason: a short log tag, never the serial.
     private func beginHistoryReplay(clearJournal: Bool, reason: String) {
         clearReplayState()
+        // A replay owns the reading path from here: the fast-forward's page
+        // suppression must not outrank it.
+        suppressingBackfillPages = false
         // The current replay may only end at a frontier that predates it: the
         // pages it fetches must not raise their own bar. With no persisted
         // watermark (fresh state, restarted wear) there is nothing to compare

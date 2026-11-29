@@ -28,6 +28,11 @@ public enum SibionicsSessionPolicy {
     /// One index is one minute of sensor history.
     public static let readingInterval: TimeInterval = 60
 
+    /// A page whose newest minute is older than this is the wear's backfill, not
+    /// a current reading. A fresh pairing asks from index 0 and would otherwise
+    /// drain the whole wear before reaching "now".
+    public static let backfillFreshnessWindow: TimeInterval = 30 * 60
+
     /// A session that starts less than this after the known one is not a new
     /// session. Sensor clock drift over a full wear is a minute or two.
     public static let minimumSessionShift: TimeInterval = 60 * 60
@@ -44,6 +49,26 @@ public enum SibionicsSessionPolicy {
     /// The session start a sample implies: indices are one-minute sensor records.
     public static func impliedStart(index: Int, eventTime: Date) -> Date {
         eventTime.addingTimeInterval(-Double(index) * readingInterval)
+    }
+
+    /// Whether a page's newest event time is old enough to be the wear's
+    /// backfill rather than a current reading.
+    public static func isStaleBackfill(eventTime: Date, now: Date) -> Bool {
+        now.timeIntervalSince(eventTime) > backfillFreshnessWindow
+    }
+
+    /// The index that corresponds to `now` for a page whose newest record is
+    /// `newestIndex` at `newestEventTime`: one index is one minute, so the
+    /// elapsed minutes are added. A page at or ahead of `now` contributes
+    /// nothing - the input index is the best estimate there is.
+    public static func estimatedCurrentIndex(
+        newestIndex: Int,
+        newestEventTime: Date,
+        now: Date
+    ) -> Int {
+        let elapsed = now.timeIntervalSince(newestEventTime)
+        guard elapsed.isFinite, elapsed > 0 else { return newestIndex }
+        return newestIndex + Int(elapsed / readingInterval)
     }
 
     /// Whether a sample is the physical restart a probe is waiting for.
