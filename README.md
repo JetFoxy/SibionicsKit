@@ -118,7 +118,9 @@ It fails when the project or the plugin scheme references the plugin as a
 `.framework` instead of `.loopplugin` (which a bare `xcodegen generate` does),
 when a file under `SibionicsCore/Sources/SibionicsCore/Pipeline/Vendor/` loses its
 `GENERATED — do not edit.` header, or when
-`python3 Scripts/test_port_vendor_cores.py` fails. It needs no CI service.
+`python3 Scripts/test_port_vendor_cores.py` fails. GitHub Actions runs this
+script and `cd SibionicsCore && swift test` on every push and pull request
+(`.github/workflows/ci.yml`).
 
 To build and test outside a Loop app, open `SibionicsKit.xcworkspace`. It references this
 project and a sibling LoopKit checkout; adjust the workspace if your LoopKit checkout lives

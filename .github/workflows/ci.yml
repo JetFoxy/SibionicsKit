@@ -1,0 +1,17 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify generated files
+        run: Scripts/verify-generated.sh
+      - name: Test SibionicsCore
+        run: |
+          cd SibionicsCore
+          swift test
