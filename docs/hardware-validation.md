@@ -115,8 +115,8 @@ wear.
 
 The app does not read this file. `SibionicsVariant.isHardwareVerified` is a computed constant
 that returns `false`; `SibionicsVariantTests.testVariantIsExperimentalUntilHardwareVerified`
-asserts that no
-variant is verified. A completed row changes nothing in the app until the source changes:
+asserts that no variant is verified. A completed row changes nothing in the app until the
+source changes:
 
 1. Edit `isHardwareVerified` to return true for that variant only, for example
    `switch self { case .eu: true; default: false }`. Do not flip a variant whose row is not
