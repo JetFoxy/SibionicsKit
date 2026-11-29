@@ -31,12 +31,19 @@ prerelease for review and simulator use only.
 - The upgrade path from the previous SiBionics driver: the existing sensor and its persisted
   cursor are kept, the history is replayed, and the dropped calibration points are announced
   once with the first reading.
+- Reference readings: a fingerstick value entered with its minute corrects the published
+  glucose using a direct port of JugglucoNG's `applyIntegratedCalibration`, applied to the
+  display stage the vendor app calibrates. One reference is applied at reduced confidence,
+  several are blended, and a reference fades with a five-day half-life. References are stored
+  with the sensor value they were taken against, survive a relaunch, and are replayed through
+  the stored history; with none the factory value is published unchanged.
 - Settings and onboarding screens, diagnostics export, and the Loop plugin bundle.
 
 ### Notes
 
-- No calibration engine and no calibration UI. Fingerstick calibration is not supported;
-  values come from the sensor's factory pipeline.
+- No general calibration engine: references correct the published value, but nothing writes
+  LoopKit calibrations and no calibration curve is fitted beyond the vendor-compatible port.
+  With no references, values come from the sensor's factory pipeline unchanged.
 - Warm-up is 120 minutes and applies to every variant.
 - The SiBionics 2 maintenance reset is off by default. When it is turned on in settings, a due
   reminder is shown and sent as a CGM event, can be postponed for two hours, and the reset is

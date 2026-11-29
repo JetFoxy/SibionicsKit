@@ -58,7 +58,7 @@ struct SibionicsOnboardingView: View {
             } message: {
                 Text(SibionicsUILocalized.string(
                     "onboarding.upgrade.message",
-                    fallback: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes."
+                    fallback: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: they were taken against another pipeline, so readings resume from the sensor's factory pipeline until you add a reference reading. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes."
                 ))
             }
             .confirmationDialog(

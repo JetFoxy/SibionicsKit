@@ -71,7 +71,30 @@
 "settings.sensitivity.source.probeCode" = "From the probe code";
 "settings.sensitivity.source.variantDefault" = "Model default — no sensor code was read";
 "settings.sensitivity.source.manual" = "Set manually";
-"settings.sensitivity.footer" = "Sensitivity scales every glucose value. The value read from the sensor label is the accurate one; change it only when you know the sensor's real sensitivity. A change replays the stored history through the conversion pipeline before readings continue.";
+"settings.sensitivity.footer" = "Sensitivity seeds the vendor core's sensor-signal scaling; the core then keeps its own running estimate, shown above as Active sensitivity. The vendor rounds the seed into steps, so a small change can do nothing. The value read from the sensor label is the accurate one. A reference reading is what corrects the published value to a fingerstick.";
+"settings.sensitivity.active" = "Active sensitivity";
+"settings.sensitivity.active.footnote" = "The vendor core's running estimate. This is what currently scales the sensor signal, and it drifts away from the seeded value.";
+
+/* Settings: reference readings */
+"settings.section.reference" = "Reference readings";
+"settings.reference.add" = "Add reference";
+"settings.reference.remove" = "Remove reference";
+"settings.reference.clear" = "Remove all references";
+"settings.reference.clearTitle" = "Remove all references?";
+"settings.reference.clearMessage" = "The published value returns to the sensor's factory pipeline.";
+"settings.reference.correction" = "Current correction";
+"settings.reference.offset" = "%+.1f mg/dL";
+"settings.reference.detail" = "%@ · sensor %.0f mg/dL";
+"settings.reference.date" = "Taken at";
+"settings.reference.value" = "Reference mg/dL";
+"settings.reference.sheetTitle" = "Add reference";
+"settings.reference.sheetFooter" = "The sensor value is taken from the reading nearest this time. The correction takes effect from that minute on.";
+"settings.reference.save" = "Save";
+"settings.reference.unchanged" = "That reference is already stored.";
+"settings.reference.noSensorValue" = "No sensor reading is close enough to that time. Add the reference while a current reading is shown, or restore the sensor history first.";
+"settings.reference.unsupportedValue" = "A reference must be between 18 and 630 mg/dL.";
+"settings.reference.replayInProgress" = "Wait for the history restore to finish before adding a reference.";
+"settings.reference.footer" = "A reference is a fingerstick or the vendor app's own value. The correction is applied to the sensor's displayed value, which is the stage the vendor app calibrates, and the stored history is replayed through it. With no references the factory value is published unchanged.";
 
 /* Settings: SIBIONICS2 maintenance reset */
 "settings.section.reset" = "Maintenance reset";
@@ -119,7 +142,7 @@
 /* Onboarding: upgrade notice */
 "onboarding.upgrade.title" = "Restore sensor history";
 "onboarding.upgrade.button" = "Restore history";
-"onboarding.upgrade.message" = "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes.";
+"onboarding.upgrade.message" = "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: they were taken against another pipeline, so readings resume from the sensor's factory pipeline until you add a reference reading. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes.";
 
 /* Onboarding: experimental model confirmation */
 "onboarding.experimental.title" = "Experimental sensor model";

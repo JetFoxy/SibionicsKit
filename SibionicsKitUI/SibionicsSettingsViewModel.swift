@@ -163,6 +163,9 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     /// Why a sensitivity change did not go through, or that it was already the
     /// current value. Nil after a successful change.
     @Published public private(set) var sensitivityMessage: String?
+    /// Why the last reference change did not go through, or that it was already
+    /// stored. Nil after a successful change.
+    @Published public private(set) var referenceMessage: String?
 
     public let store: SibionicsOnboardingStore
     private let now: () -> Date
@@ -869,7 +872,7 @@ public extension SibionicsSettingsViewModel {
     var sensitivityRows: [SettingsRow] {
         guard let manager else { return [] }
         let state = manager.currentState
-        return [SettingsRow(
+        var rows = [SettingsRow(
             id: "settings.sensitivity.value",
             title: SibionicsUILocalized.string(
                 "settings.sensitivity.value",
@@ -878,6 +881,23 @@ public extension SibionicsSettingsViewModel {
             value: .text(SensitivityEditor.formatted(state.sensitivity)),
             footnote: Self.sensitivitySourceText(state.sensitivitySource)
         )]
+        if let observation = manager.latestObservation,
+           let active = observation.activeSensitivity
+        {
+            rows.append(SettingsRow(
+                id: "settings.sensitivity.active",
+                title: SibionicsUILocalized.string(
+                    "settings.sensitivity.active",
+                    fallback: "Active sensitivity"
+                ),
+                value: .text(SensitivityEditor.formatted(active)),
+                footnote: SibionicsUILocalized.string(
+                    "settings.sensitivity.active.footnote",
+                    fallback: "The vendor core's running estimate. This is what currently scales the sensor signal, and it drifts away from the seeded value."
+                )
+            ))
+        }
+        return rows
     }
 
     var sensitivityEditor: SensitivityEditor? {
@@ -946,6 +966,114 @@ public extension SibionicsSettingsViewModel {
                 fallback: "Wait for the history restore to finish before changing sensitivity."
             )
         }
+        refresh()
+    }
+
+    // MARK: References
+
+    /// One stored reference, as the screen lists it.
+    struct ReferenceEntry: Identifiable, Equatable {
+        public let id: Date
+        public let date: Date
+        public let referenceMgdl: Float
+        public let sensorMgdl: Float
+
+        /// Whether the reference replaced the sensor's value or raised it.
+        public var offsetMgdl: Float { referenceMgdl - sensorMgdl }
+    }
+
+    /// The add-reference sheet's defaults. The value is seeded from the last
+    /// observed display value so the user edits a familiar number, never a
+    /// blank field; it is still their input that is stored.
+    struct ReferenceEditor: Equatable {
+        public let suggestedDate: Date
+        public let suggestedMgdl: Float
+        public let minimumMgdl: Float
+        public let maximumMgdl: Float
+    }
+
+    var referenceEntries: [ReferenceEntry] {
+        guard let manager else { return [] }
+        return manager.calibration.anchors.map { anchor in
+            ReferenceEntry(
+                id: anchor.date,
+                date: anchor.date,
+                referenceMgdl: anchor.referenceMgdl,
+                sensorMgdl: anchor.sensorMgdl
+            )
+        }
+    }
+
+    /// True when a reference row can be offered at all.
+    var canAddReference: Bool { manager != nil }
+
+    /// The reference set's current correction at the newest anchor, already
+    /// rounded for display. Nil when no reference is active.
+    var referenceOffsetText: String? {
+        guard let offset = manager?.calibration.baselineOffsetMgdl else { return nil }
+        let format = SibionicsUILocalized.string(
+            "settings.reference.offset",
+            fallback: "%+.1f mg/dL"
+        )
+        return String(format: format, Double(offset))
+    }
+
+    var referenceEditor: ReferenceEditor? {
+        guard let manager else { return nil }
+        let display = manager.latestObservation?.displayMgdl
+            ?? manager.currentState.lastGlucoseMgdl
+            ?? 100
+        return ReferenceEditor(
+            suggestedDate: now(),
+            suggestedMgdl: display,
+            minimumMgdl: 18,
+            maximumMgdl: 630
+        )
+    }
+
+    /// Store one reference through the manager. The manager resolves the
+    /// sensor's own display value for that minute and rebuilds the pipeline.
+    func addReference(date: Date, mgdl: Float) {
+        referenceMessage = nil
+        guard let manager else { return }
+        switch manager.addReference(at: date, mgdl: mgdl) {
+        case .updated:
+            referenceMessage = nil
+        case .unchanged:
+            referenceMessage = SibionicsUILocalized.string(
+                "settings.reference.unchanged",
+                fallback: "That reference is already stored."
+            )
+        case .noSensorValue:
+            referenceMessage = SibionicsUILocalized.string(
+                "settings.reference.noSensorValue",
+                fallback: "No sensor reading is close enough to that time. Add the reference while a current reading is shown, or restore the sensor history first."
+            )
+        case .unsupportedValue:
+            referenceMessage = SibionicsUILocalized.string(
+                "settings.reference.unsupportedValue",
+                fallback: "A reference must be between 18 and 630 mg/dL."
+            )
+        case .replayInProgress:
+            referenceMessage = SibionicsUILocalized.string(
+                "settings.reference.replayInProgress",
+                fallback: "Wait for the history restore to finish before adding a reference."
+            )
+        }
+        refresh()
+    }
+
+    func removeReference(at date: Date) {
+        referenceMessage = nil
+        guard let manager else { return }
+        _ = manager.removeReference(at: date)
+        refresh()
+    }
+
+    func clearReferences() {
+        referenceMessage = nil
+        guard let manager else { return }
+        _ = manager.clearReferences()
         refresh()
     }
 

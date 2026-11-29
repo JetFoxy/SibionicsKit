@@ -799,12 +799,14 @@ final class SibionicsCGMManagerTests: XCTestCase {
     private func coldValues(
         through lastIndex: Int,
         first: Date,
-        sensitivity: Float
+        sensitivity: Float,
+        calibration: SibionicsCalibration = .none
     ) -> [Int: Float] {
         let pipeline = SibionicsStockPipeline(
             sensorID: identity().serial,
             variant: .eu,
-            sensitivity: sensitivity
+            sensitivity: sensitivity,
+            calibration: calibration
         )
         var values: [Int: Float] = [:]
         for index in 1...lastIndex {
@@ -829,6 +831,214 @@ final class SibionicsCGMManagerTests: XCTestCase {
         let clock = Clock()
         let (manager, _) = makeManager(clock: clock)
         XCTAssertFalse(manager.supportsManualCalibration)
+    }
+
+    func testNoAnchorsKeepsCurrentOutput() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(clock: clock, start: start, startVerified: true)
+        driveToStreaming(transport)
+
+        let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: firstMinute, entries: entries(count: 10))
+        ))
+
+        XCTAssertTrue(manager.calibration.isEmpty)
+        XCTAssertNil(manager.calibration.baselineOffsetMgdl)
+
+        let published = fetch(manager)
+        XCTAssertEqual(published.count, 10)
+
+        // Without references the manager publishes exactly the cold pipeline's
+        // values: the correction layer is not in the path at all.
+        let cold = coldValues(
+            through: 10,
+            first: Date(timeIntervalSince1970: Double(firstMinute)),
+            sensitivity: 1.44
+        )
+        XCTAssertEqual(cold.count, 10)
+        for (offset, sample) in published.enumerated() {
+            let index = 1 + offset
+            XCTAssertEqual(
+                sample.quantity.doubleValue(for: .milligramsPerDeciliter),
+                Double(try XCTUnwrap(cold[index], "cold value at index \(index)")),
+                accuracy: 1e-3
+            )
+        }
+
+        let observation = try XCTUnwrap(manager.latestObservation)
+        XCTAssertEqual(observation.referenceOffsetMgdl, 0)
+        XCTAssertEqual(observation.displayMgdl, observation.correctedMgdl)
+        XCTAssertNotNil(observation.activeSensitivity)
+    }
+
+    func testAnchorsRebuildThePipeline() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(clock: clock, start: start, startVerified: true)
+        driveToStreaming(transport)
+
+        let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: firstMinute, entries: entries(count: 10))
+        ))
+        let before = fetch(manager)
+        XCTAssertEqual(before.count, 10)
+        let display = try XCTUnwrap(manager.latestObservation?.displayMgdl)
+        let anchorDate = Date(timeIntervalSince1970: Double(firstMinute) + 9 * 60)
+
+        // A reference well below the display value must move the published
+        // value down, not just the diagnostics.
+        XCTAssertEqual(
+            manager.addReference(at: anchorDate, mgdl: display - 20),
+            .updated(rebuiltSamples: 10)
+        )
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertEqual(manager.calibration.anchors.count, 1)
+
+        let anchor = try XCTUnwrap(manager.calibration.anchors.first)
+        XCTAssertEqual(anchor.date, anchorDate)
+        XCTAssertEqual(anchor.sensorMgdl, display, accuracy: 1e-4)
+        XCTAssertEqual(anchor.referenceMgdl, display - 20, accuracy: 1e-4)
+
+        let continuation = firstMinute + 10 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 11, baseEventTime: continuation, entries: entries(count: 5))
+        ))
+        let after = fetch(manager)
+        XCTAssertEqual(after.count, 5)
+
+        let cold = coldValues(
+            through: 15,
+            first: Date(timeIntervalSince1970: Double(firstMinute)),
+            sensitivity: 1.44,
+            calibration: manager.calibration
+        )
+        for (offset, sample) in after.enumerated() {
+            let index = 11 + offset
+            XCTAssertEqual(
+                sample.quantity.doubleValue(for: .milligramsPerDeciliter),
+                Double(try XCTUnwrap(cold[index], "cold value at index \(index)")),
+                accuracy: 1e-3,
+                "published value at index \(index)"
+            )
+        }
+
+        // The stored history is rebuilt through the same correction: index 10
+        // now sits 20 mg/dL lower than it did before the reference.
+        let rebuiltDisplay = coldValues(
+            through: 10,
+            first: Date(timeIntervalSince1970: Double(firstMinute)),
+            sensitivity: 1.44,
+            calibration: manager.calibration
+        )
+        XCTAssertLessThan(
+            try XCTUnwrap(rebuiltDisplay[10]),
+            try XCTUnwrap(coldValues(
+                through: 10,
+                first: Date(timeIntervalSince1970: Double(firstMinute)),
+                sensitivity: 1.44
+            )[10])
+        )
+
+        let observation = try XCTUnwrap(manager.latestObservation)
+        XCTAssertLessThan(observation.referenceOffsetMgdl, -10)
+
+        // A value outside the vendor's anchor range is refused, not clamped.
+        XCTAssertEqual(
+            manager.addReference(at: now, mgdl: 700),
+            .unsupportedValue
+        )
+        // No processed minute is close enough to this date to know the display.
+        XCTAssertEqual(
+            manager.addReference(
+                at: anchorDate.addingTimeInterval(-6 * 60 * 60),
+                mgdl: 120
+            ),
+            .noSensorValue
+        )
+    }
+
+    func testAnchorPersistsAcrossRelaunch() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sibionics-reference-\(UUID().uuidString)", isDirectory: true)
+        journalDirectories.append(directory)
+
+        let (manager, transport) = makeManager(
+            state: SibionicsState(
+                identity: identity(),
+                protocolMode: .v120,
+                sensitivity: 1.44,
+                sessionStart: start,
+                sessionStartVerified: true
+            ),
+            clock: clock,
+            journalDirectory: directory
+        )
+        driveToStreaming(transport)
+
+        let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: firstMinute, entries: entries(count: 10))
+        ))
+        XCTAssertFalse(fetch(manager).isEmpty)
+        let anchorDate = Date(timeIntervalSince1970: Double(firstMinute) + 9 * 60)
+        XCTAssertEqual(
+            manager.addReference(at: anchorDate, mgdl: 80),
+            .updated(rebuiltSamples: 10)
+        )
+
+        let saved = manager.calibration
+        XCTAssertEqual(saved.anchors.count, 1)
+
+        // A relaunch decodes the references from rawState.
+        let decoded = try XCTUnwrap(SibionicsStateDecoder.decode(manager.rawState))
+        XCTAssertEqual(decoded.calibration, saved)
+
+        // The restored manager's snapshot already carries the correction, and
+        // the next live page continues on the corrected series.
+        let (relaunched, relaunchedTransport) = makeManager(
+            state: decoded,
+            clock: clock,
+            journalDirectory: directory
+        )
+        driveToStreaming(relaunchedTransport)
+        XCTAssertFalse(relaunched.isReplayingHistory)
+        XCTAssertEqual(relaunched.calibration, saved)
+
+        let continuation = firstMinute + 10 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 11, baseEventTime: continuation, entries: entries(count: 5))
+        ))
+        relaunchedTransport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 11, baseEventTime: continuation, entries: entries(count: 5))
+        ))
+        let originalValues = fetch(manager).map {
+            $0.quantity.doubleValue(for: .milligramsPerDeciliter)
+        }
+        let relaunchedValues = fetch(relaunched).map {
+            $0.quantity.doubleValue(for: .milligramsPerDeciliter)
+        }
+        XCTAssertEqual(originalValues.count, 5)
+        XCTAssertEqual(relaunchedValues, originalValues)
+
+        // Removing the only reference returns to the factory series and forgets
+        // the anchor.
+        XCTAssertTrue(relaunched.removeReference(at: anchorDate))
+        XCTAssertTrue(relaunched.calibration.isEmpty)
+        XCTAssertNil(SibionicsStateDecoder.decode(relaunched.rawState)?.calibration)
     }
 
     // MARK: - Logging

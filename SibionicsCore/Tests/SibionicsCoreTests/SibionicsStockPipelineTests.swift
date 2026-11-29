@@ -439,6 +439,8 @@ final class SibionicsStockPipelineTests: XCTestCase {
         private let outputs: [Float?]
         private var cursor = 0
 
+        var latestSensorObservation: SibionicsSensorObservation? { nil }
+
         init(_ outputs: [Float?]) {
             self.outputs = outputs
         }

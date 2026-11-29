@@ -27,16 +27,35 @@ public final class SibionicsStockPipeline {
     private static let maxDeltaMmol: Float = 40
     private static let maxSensorIDBytes = 1_024
     private static let maxCoreSnapshotBytes: Int32 = 64 * 1_024
+    /// How many recent display minutes can resolve a reference timestamp.
+    /// Two hours covers the delay between a fingerstick and entering it while
+    /// keeping the buffer small enough to carry across a journal rebuild.
+    private static let displayHistoryLimit = 120
 
     private let sensorID: String
     private let sensitivity: Float
     private var core: any SibionicsStockCore
     private var deltaMmol: Float = .nan
+    /// The reference set the published value is corrected with. Empty is the
+    /// default and leaves every existing byte of output untouched.
+    public private(set) var calibration: SibionicsCalibration
+    /// The uncorrected display minutes, oldest first, for resolving a new
+    /// reference to the sensor value of its own minute.
+    private var displayHistory: [(date: Date, mgdl: Float)] = []
+    /// The last processed minute and its diagnostics. Nil before the first
+    /// usable value.
+    public private(set) var latestObservation: SibionicsPipelineObservation?
 
-    public init(sensorID: String, variant: SibionicsVariant, sensitivity: Float) {
+    public init(
+        sensorID: String,
+        variant: SibionicsVariant,
+        sensitivity: Float,
+        calibration: SibionicsCalibration = .none
+    ) {
         self.sensorID = sensorID
         self.family = variant
         self.sensitivity = sensitivity
+        self.calibration = calibration
         self.core = Self.makeCore(variant: variant, sensitivity: sensitivity)
     }
 
@@ -45,12 +64,38 @@ public final class SibionicsStockPipeline {
         sensorID: String,
         variant: SibionicsVariant,
         sensitivity: Float,
-        core: any SibionicsStockCore
+        core: any SibionicsStockCore,
+        calibration: SibionicsCalibration = .none
     ) {
         self.sensorID = sensorID
         self.family = variant
         self.sensitivity = sensitivity
+        self.calibration = calibration
         self.core = core
+    }
+
+    /// Replace the reference set. The pacing state is untouched: the correction
+    /// is a pure function of the display value and the minute, so a new anchor
+    /// applies from the next processed reading (or from a journal rebuild, when
+    /// the caller wants the stored series to agree).
+    public func setCalibration(_ calibration: SibionicsCalibration) {
+        self.calibration = calibration
+    }
+
+    /// The sensor's own display value for the minute nearest `date`, or nil when
+    /// no processed minute is within `window`. This is what a new reference is
+    /// recorded against: JugglucoNG matches an anchor to the nearest display
+    /// sample within ten minutes for the same reason.
+    public func displayMgdl(nearest date: Date, within window: TimeInterval = 10 * 60) -> Float? {
+        var best: (mgdl: Float, distance: TimeInterval)?
+        for entry in displayHistory {
+            let distance = abs(entry.date.timeIntervalSince(date))
+            guard distance <= window else { continue }
+            if best == nil || distance < best!.distance {
+                best = (entry.mgdl, distance)
+            }
+        }
+        return best?.mgdl
     }
 
     /// Feeds one one-minute sample and returns mg/dL, or `nil` for no value.
@@ -80,7 +125,34 @@ public final class SibionicsStockPipeline {
         }
 
         guard displayMmol.isFinite, displayMmol > 0 else { return nil }
-        return displayMmol * Self.mgdlPerMmol
+        let displayMgdl = displayMmol * Self.mgdlPerMmol
+        // The reference set corrects the stock display value, the stage
+        // JugglucoNG's `SibionicsAlgorithm.process` feeds to
+        // `applyIntegratedCalibration`. With no anchors this is the identity and
+        // the arithmetic below is skipped entirely.
+        let correctedMgdl = calibration.corrected(
+            displayMgdl: displayMgdl,
+            at: reading.eventTime
+        )
+
+        displayHistory.append((reading.eventTime, displayMgdl))
+        if displayHistory.count > Self.displayHistoryLimit {
+            displayHistory.removeFirst(displayHistory.count - Self.displayHistoryLimit)
+        }
+
+        let sensor = core.latestSensorObservation
+        latestObservation = SibionicsPipelineObservation(
+            date: reading.eventTime,
+            displayMgdl: displayMgdl,
+            correctedMgdl: correctedMgdl,
+            referenceOffsetMgdl: correctedMgdl - displayMgdl,
+            calibratedMmol: sensor?.calibratedMmol,
+            chemicalMmol: sensor?.chemicalMmol,
+            sensorStateCompensationMmol: sensor?.sensorStateCompensationMmol,
+            activeSensitivity: sensor?.activeSensitivity,
+            factorySensitivity: sensor?.factorySensitivity
+        )
+        return correctedMgdl
     }
 
     /// Captures the wrapper's delta and the active core's own state.
@@ -134,6 +206,8 @@ public final class SibionicsStockPipeline {
 
         core = restoredCore
         deltaMmol = savedDelta
+        latestObservation = nil
+        displayHistory.removeAll()
         return true
     }
 
@@ -164,9 +238,36 @@ public final class SibionicsStockPipeline {
     }
 }
 
+/// The last processed minute as the wrapper saw it: the vendor's own sensor
+/// state next to the value the manager published.
+///
+/// This is diagnostics, not a second signal path. The published value is the
+/// display value plus ``referenceOffsetMgdl``; the vendor observation is the
+/// pre-deconvolution calibrated signal and is never substituted for it.
+public struct SibionicsPipelineObservation: Equatable, Sendable {
+    public let date: Date
+    /// Vendor display value before references, mg/dL and mmol/L.
+    public let displayMgdl: Float
+    /// What the manager published for this minute.
+    public let correctedMgdl: Float
+    /// `correctedMgdl - displayMgdl`; zero when no reference covers the minute.
+    public let referenceOffsetMgdl: Float
+    /// Vendor sensor-state observation before display filtering and
+    /// deconvolution. Nil until the core has produced stage state.
+    public let calibratedMmol: Float?
+    public let chemicalMmol: Float?
+    public let sensorStateCompensationMmol: Float?
+    /// The vendor's current running sensitivity estimate.
+    public let activeSensitivity: Float?
+    /// The sensitivity the core was configured with, after the vendor's own
+    /// quantisation. This is what the settings editor seeds.
+    public let factorySensitivity: Float?
+}
+
 /// The two generated cores expose the same stock surface; this seam lets the
 /// wrapper swap a restored core without duplicating the cadence logic.
 protocol SibionicsStockCore: AnyObject {
+    var latestSensorObservation: SibionicsSensorObservation? { get }
     func process(_ rawMmol: Float, _ temperatureC: Float, _ index: Int32) -> Float?
     func snapshot() -> ByteBuffer
     func restore(_ snapshot: ByteBuffer?) -> Bool

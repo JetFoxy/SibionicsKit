@@ -14,12 +14,17 @@ struct SibionicsSettingsView: View {
     @State private var showsResetConfirmation = false
     @State private var showsDeleteConfirmation = false
     @State private var showsSensitivityConfirmation = false
+    @State private var showsReferenceSheet = false
+    @State private var referenceDate = Date()
+    @State private var referenceText = ""
+    @State private var showsClearReferencesConfirmation = false
 
     var body: some View {
         List {
             sensorSection
             statusSection
             sensitivitySection
+            referenceSection
             historySection
             resetSection
             diagnosticsSection
@@ -51,7 +56,7 @@ struct SibionicsSettingsView: View {
         } message: {
             Text(SibionicsUILocalized.string(
                 "onboarding.upgrade.message",
-                fallback: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: this kit has no calibration engine, so readings come from the sensor's factory pipeline. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes."
+                fallback: "This sensor was paired with the previous SiBionics driver. Its old calibration entries are not kept: they were taken against another pipeline, so readings resume from the sensor's factory pipeline until you add a reference reading. The sensor's stored history is downloaded so readings can continue without a gap; that can take a few minutes."
             ))
         }
         .onAppear { viewModel.refresh() }
@@ -108,6 +113,36 @@ struct SibionicsSettingsView: View {
             ) {}
         } message: {
             Text(sensitivityExplanation)
+        }
+        .confirmationDialog(
+            SibionicsUILocalized.string(
+                "settings.reference.clearTitle",
+                fallback: "Remove all references?"
+            ),
+            isPresented: $showsClearReferencesConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(
+                SibionicsUILocalized.string(
+                    "settings.reference.clear",
+                    fallback: "Remove all references"
+                ),
+                role: .destructive
+            ) {
+                viewModel.clearReferences()
+            }
+            Button(
+                SibionicsUILocalized.string("onboarding.cancel", fallback: "Cancel"),
+                role: .cancel
+            ) {}
+        } message: {
+            Text(SibionicsUILocalized.string(
+                "settings.reference.clearMessage",
+                fallback: "The published value returns to the sensor's factory pipeline."
+            ))
+        }
+        .sheet(isPresented: $showsReferenceSheet) {
+            referenceSheet
         }
         .task {
             // Replay progress is not a status change; keep the history rows
@@ -191,7 +226,7 @@ struct SibionicsSettingsView: View {
             } footer: {
                 Text(SibionicsUILocalized.string(
                     "settings.sensitivity.footer",
-                    fallback: "Sensitivity scales every glucose value. The value read from the sensor label is the accurate one; change it only when you know the sensor's real sensitivity. A change replays the stored history through the conversion pipeline before readings continue."
+                    fallback: "Sensitivity seeds the vendor core's sensor-signal scaling; the core then keeps its own running estimate, shown above as Active sensitivity. The vendor rounds the seed into steps, so a small change can do nothing. The value read from the sensor label is the accurate one. A reference reading is what corrects the published value to a fingerstick."
                 ))
             }
         }
@@ -218,6 +253,175 @@ struct SibionicsSettingsView: View {
                 "settings.sensitivity.confirmationMessage",
                 fallback: "Readings are recalculated from the sensor history stored on this phone using the new value. Change it only when you know the sensor's real sensitivity: a wrong value makes every reading wrong."
             )
+    }
+
+    @ViewBuilder
+    private var referenceSection: some View {
+        if let editor = viewModel.referenceEditor {
+            Section {
+                ForEach(viewModel.referenceEntries) { entry in
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(format: "%.0f mg/dL", Double(entry.referenceMgdl)))
+                                .monospacedDigit()
+                            Text(referenceDetail(entry))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(role: .destructive) {
+                            viewModel.removeReference(at: entry.date)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(SibionicsUILocalized.string(
+                            "settings.reference.remove",
+                            fallback: "Remove reference"
+                        ))
+                    }
+                }
+                if let offset = viewModel.referenceOffsetText {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(SibionicsUILocalized.string(
+                            "settings.reference.correction",
+                            fallback: "Current correction"
+                        ))
+                        .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(offset)
+                            .monospacedDigit()
+                    }
+                }
+                Button {
+                    referenceDate = editor.suggestedDate
+                    referenceText = String(
+                        format: "%.0f",
+                        Double(editor.suggestedMgdl)
+                    )
+                    showsReferenceSheet = true
+                } label: {
+                    Label(
+                        SibionicsUILocalized.string(
+                            "settings.reference.add",
+                            fallback: "Add reference"
+                        ),
+                        systemImage: "plus.circle"
+                    )
+                }
+                if !viewModel.referenceEntries.isEmpty {
+                    Button(role: .destructive) {
+                        showsClearReferencesConfirmation = true
+                    } label: {
+                        Text(SibionicsUILocalized.string(
+                            "settings.reference.clear",
+                            fallback: "Remove all references"
+                        ))
+                    }
+                }
+                if let message = viewModel.referenceMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            } header: {
+                Text(SibionicsUILocalized.string(
+                    "settings.section.reference",
+                    fallback: "Reference readings"
+                ))
+            } footer: {
+                Text(SibionicsUILocalized.string(
+                    "settings.reference.footer",
+                    fallback: "A reference is a fingerstick or the vendor app's own value. The correction is applied to the sensor's displayed value, which is the stage the vendor app calibrates, and the stored history is replayed through it. With no references the factory value is published unchanged."
+                ))
+            }
+        }
+    }
+
+    private func referenceDetail(_ entry: SibionicsSettingsViewModel.ReferenceEntry) -> String {
+        let format = SibionicsUILocalized.string(
+            "settings.reference.detail",
+            fallback: "%@ · sensor %.0f mg/dL"
+        )
+        return String(
+            format: format,
+            Self.referenceDateText(entry.date),
+            Double(entry.sensorMgdl)
+        )
+    }
+
+    private static func referenceDateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+
+    private var referenceSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DatePicker(
+                        SibionicsUILocalized.string(
+                            "settings.reference.date",
+                            fallback: "Taken at"
+                        ),
+                        selection: $referenceDate,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    HStack {
+                        Text(SibionicsUILocalized.string(
+                            "settings.reference.value",
+                            fallback: "Reference mg/dL"
+                        ))
+                        Spacer()
+                        TextField("mg/dL", text: $referenceText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 120)
+                    }
+                } footer: {
+                    Text(SibionicsUILocalized.string(
+                        "settings.reference.sheetFooter",
+                        fallback: "The sensor value is taken from the reading nearest this time. The correction takes effect from that minute on."
+                    ))
+                }
+            }
+            .navigationTitle(SibionicsUILocalized.string(
+                "settings.reference.sheetTitle",
+                fallback: "Add reference"
+            ))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(SibionicsUILocalized.string(
+                        "onboarding.cancel",
+                        fallback: "Cancel"
+                    )) {
+                        showsReferenceSheet = false
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(SibionicsUILocalized.string(
+                        "settings.reference.save",
+                        fallback: "Save"
+                    )) {
+                        guard let value = referenceValue else { return }
+                        viewModel.addReference(date: referenceDate, mgdl: value)
+                        showsReferenceSheet = false
+                    }
+                    .disabled(referenceValue == nil)
+                }
+            }
+        }
+    }
+
+    private var referenceValue: Float? {
+        let trimmed = referenceText
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Float(trimmed), value.isFinite else { return nil }
+        return value >= 18 && value <= 630 ? value : nil
     }
 
     @ViewBuilder

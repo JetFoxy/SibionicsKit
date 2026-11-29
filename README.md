@@ -29,14 +29,23 @@ sensor lifetime is not advertised: the screens show the official lifetime. The d
 session-validity window is longer than that, and the exact per-variant values are recorded in
 [docs/hardware-validation.md](docs/hardware-validation.md) rather than here.
 
-## No user calibration
+## Reference readings
 
-This kit has **no calibration engine and no calibration screen**. Fingerstick calibration is
-not supported, and no calibration entry is collected, stored or applied. Values come from the
-sensor's factory conversion pipeline: the kit feeds the sensor's raw signal through the
-recovered vendor pipeline and publishes the result without adjusting it. If a reading looks
-wrong, the correct response is to check with a fingerstick and, if needed, stop using the
-sensor — not to calibrate the kit.
+The kit has no general calibration engine, but it can correct the published value with a
+**reference reading**: a fingerstick value, or the value the vendor app showed, entered with
+the minute it was taken. The correction is a direct port of the vendor-compatible
+`applyIntegratedCalibration` in JugglucoNG and is applied to the sensor's *displayed* value —
+the stage the vendor app itself calibrates. Up to 35 mmol/L (630 mg/dL) references are
+accepted, a single reference is applied at reduced confidence, several are blended by a
+weighted fit, and a reference loses influence with age over a five-day half-life (the same
+constants as JugglucoNG). The stored history is replayed through the same correction, so a
+reference added today also fixes the graph behind it.
+
+With no references the factory value is published unchanged, byte for byte. The settings
+screen lists the active references, their dates and the sensor value each was anchored to,
+and shows the vendor core's *active* sensitivity next to the configured one. If a reading
+looks wrong, a reference is optional — checking with a fingerstick and, if needed, stopping
+the sensor remains the right response.
 
 ## Upgrade notice
 
@@ -45,12 +54,13 @@ sensor is kept across the upgrade: the kit reads the previously persisted manage
 continues the wear instead of starting over. If that state cannot be read, setup starts fresh
 rather than guessing.
 
-The previous driver could apply fingerstick calibration points. Those points are not migrated,
-because the kit has no calibration engine to apply them with. The dropped points are announced
-once, with the first published reading, so the sensor is not changed without the user being
-told. Acknowledging the notice dismisses it for the current session; the sensor's own history
-is replayed so readings continue without a gap. A maintenance reset starts a new session, so
-the notice appears once more after it.
+The previous driver could apply fingerstick calibration points. Those points are not migrated:
+they were taken against a different pipeline, and the kit stores the sensor value each
+reference was taken against, which it cannot recover for an old point. The dropped points are
+announced once, with the first published reading, so the sensor is not changed without the
+user being told. Acknowledging the notice dismisses it for the current session; the sensor's
+own history is replayed so readings continue without a gap. A maintenance reset starts a new
+session, so the notice appears once more after it.
 
 ## Requirements
 

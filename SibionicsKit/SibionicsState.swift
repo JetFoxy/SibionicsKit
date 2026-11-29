@@ -97,6 +97,10 @@ public struct SibionicsState: Codable, Equatable {
     /// live frontier. It stops a later "Restore history" tap from clearing and
     /// downloading the same wear again.
     public var historyReplayCompleted: Bool?
+    /// Reference readings the published value is corrected with. Optional in
+    /// the encoding: a state written before this field existed decodes with no
+    /// references, and the factory value is published unchanged.
+    public var calibration: SibionicsCalibration?
     public var pipeline: Data?
 
     /// - Parameters:
@@ -130,6 +134,7 @@ public struct SibionicsState: Codable, Equatable {
         lastResetAt: Date? = nil,
         lastResetResult: String? = nil,
         migratedFromLegacy: Bool? = nil,
+        calibration: SibionicsCalibration? = nil,
         pipeline: SibionicsPipelineSnapshot? = nil
     ) {
         let resolvedVariant = variant ?? identity.variant
@@ -168,6 +173,7 @@ public struct SibionicsState: Codable, Equatable {
         self.lastResetAt = lastResetAt
         self.lastResetResult = lastResetResult
         self.migratedFromLegacy = migratedFromLegacy
+        self.calibration = calibration?.isEmpty == false ? calibration : nil
         self.pipeline = pipeline?.data
     }
 
@@ -195,6 +201,7 @@ public struct SibionicsState: Codable, Equatable {
         case legacyNoticeAcknowledgedEpoch
         case upgradeNoticeEventEpoch
         case historyReplayCompleted
+        case calibration
         case pipeline
     }
 
@@ -314,6 +321,10 @@ public struct SibionicsState: Codable, Equatable {
         self.historyReplayCompleted = try container.decodeIfPresent(
             Bool.self,
             forKey: .historyReplayCompleted
+        )
+        self.calibration = try container.decodeIfPresent(
+            SibionicsCalibration.self,
+            forKey: .calibration
         )
         self.pipeline = try container.decodeIfPresent(Data.self, forKey: .pipeline)
     }
@@ -436,8 +447,10 @@ public enum SibionicsStateDecoder {
     /// yet" and maps to `.unknown`.
     ///
     /// Legacy calibration points and the old algorithm context are not
-    /// migrated: the kit has no calibration engine and its pipeline snapshot
-    /// has a different format.
+    /// migrated: the kit's reference layer stores a different shape (the
+    /// display value each reference was taken against) and inventing that
+    /// number for an old point would apply a correction nobody measured. The
+    /// pipeline snapshot also has a different format.
     public static func decodeLegacy(_ raw: [String: Any]) -> SibionicsState? {
         guard let serial = raw["sensorSerial"] as? String,
               !serial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

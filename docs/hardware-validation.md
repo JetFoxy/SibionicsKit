@@ -47,8 +47,9 @@ Record before starting:
 What each column means:
 
 1. **Setup** — scan the label, confirm the kit selected the expected variant, confirm the
-   review screen shows the 120-minute warm-up, confirm no calibration step is offered, and
-   confirm the sensor connects to the FF30 service. `Pass` means the sensor is paired and
+   review screen shows the 120-minute warm-up, confirm setup never demands a calibration
+   step (a reference reading is offered later, in settings), and confirm the sensor connects
+   to the FF30 service. `Pass` means the sensor is paired and
    the app is waiting for the end of warm-up, not reporting a value.
 2. **First reading** — after warm-up ends, a value appears within one reading interval
    (1 minute) and continues at 1-minute spacing. Nothing is published during warm-up or
@@ -145,7 +146,12 @@ active sensor from the previous SiBionics driver:
 4. Confirm the calibration-drop notice appeared once, with the first published reading, and
    that acknowledging it keeps it dismissed for the current session epoch. The acknowledgement
    is stored per epoch, not per sensor: a reset on the same sensor starts a new epoch and the
-   notice appears once more.
+   notice appears once more. The old points are not migrated; adding a reference reading on
+   the settings screen is a separate, optional action.
+5. Add one synthetic reference at the newest reading's minute and confirm the next published
+   value moves by the expected fraction, the reference survives a relaunch, and removing it
+   returns the value to the factory series. Use a sugar-water check or a known meter value;
+   never record a real fingerstick or serial in this file.
 
 Record the outcome in a dated note below the matrix. Until this is done, the upgrade path is
 covered only by unit tests (`SibionicsStateTests`, `SibionicsSettingsViewModelTests`) and by

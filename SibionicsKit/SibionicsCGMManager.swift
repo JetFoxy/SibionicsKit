@@ -262,7 +262,8 @@ public final class SibionicsCGMManager: CGMManager {
         let pipeline = SibionicsStockPipeline(
             sensorID: state.identity.serial,
             variant: state.variant,
-            sensitivity: state.sensitivity
+            sensitivity: state.sensitivity,
+            calibration: state.calibration ?? .none
         )
         if let snapshot = state.pipeline, !pipeline.restore(snapshot) {
             // The bytes belong to another sensor or sensitivity. Keep the
@@ -1314,7 +1315,8 @@ public final class SibionicsCGMManager: CGMManager {
         pipeline = SibionicsStockPipeline(
             sensorID: state.identity.serial,
             variant: state.variant,
-            sensitivity: state.sensitivity
+            sensitivity: state.sensitivity,
+            calibration: state.calibration ?? .none
         )
         pipelineFrontier = nil
         mutate {
@@ -1847,7 +1849,8 @@ public final class SibionicsCGMManager: CGMManager {
         pipeline = SibionicsStockPipeline(
             sensorID: state.identity.serial,
             variant: state.variant,
-            sensitivity: state.sensitivity
+            sensitivity: state.sensitivity,
+            calibration: state.calibration ?? .none
         )
         pipelineFrontier = nil
         recentReadings.removeAll()
@@ -1879,6 +1882,163 @@ public final class SibionicsCGMManager: CGMManager {
         }
         persistReplayProgress()
         return fed.count
+    }
+
+    // MARK: - Reference readings
+
+    /// The outcome of ``addReference(at:mgdl:)``. Like the sensitivity result,
+    /// the settings screen reads a case instead of comparing messages.
+    public enum SibionicsReferenceUpdateResult: Equatable {
+        /// The anchor was stored and the pipeline rebuilt from
+        /// `rebuiltSamples` journal records.
+        case updated(rebuiltSamples: Int)
+        /// A reference within a minute of this date already held this value;
+        /// nothing was written.
+        case unchanged
+        /// No processed minute is close enough to the reference's date to know
+        /// what the sensor displayed then. Enter the value while a reading is
+        /// current, or restore history first.
+        case noSensorValue
+        /// Outside the vendor's own 1...35 mmol/L (18...630 mg/dL) anchor range.
+        case unsupportedValue
+        /// A history replay owns the pipeline; retry when it finishes.
+        case replayInProgress
+    }
+
+    /// The persisted reference set. Empty means the factory value is published
+    /// unchanged.
+    public var calibration: SibionicsCalibration {
+        withLock { state.calibration ?? .none }
+    }
+
+    /// The last processed minute with the vendor's own sensor state beside it.
+    /// Diagnostics only: nothing downstream reads this to produce a value.
+    public var latestObservation: SibionicsPipelineObservation? {
+        withLock { pipeline.latestObservation }
+    }
+
+    /// Record a reference reading for the minute nearest `date`.
+    ///
+    /// The sensor value behind the anchor is the **display** value of that
+    /// minute, before any reference was applied — the same number a fingerstick
+    /// is compared against in the vendor app, and the stage JugglucoNG's
+    /// `applyIntegratedCalibration` corrects. The pipeline is then rebuilt from
+    /// the journal, exactly as a sensitivity change is, so the stored series and
+    /// the next live minute agree.
+    ///
+    /// This never invents a sensor value: when no processed minute lies within
+    /// ten minutes of `date` the call fails instead of anchoring the reference
+    /// to an unrelated number.
+    @discardableResult
+    public func addReference(
+        at date: Date,
+        mgdl: Float
+    ) -> SibionicsReferenceUpdateResult {
+        // The Kotlin anchor range, in mg/dL.
+        guard mgdl.isFinite, mgdl >= 18, mgdl <= 630 else { return .unsupportedValue }
+
+        lock.lock()
+        guard historyReplay == nil else {
+            lock.unlock()
+            return .replayInProgress
+        }
+
+        if pipeline.displayMgdl(nearest: date) == nil, !journal.samples.isEmpty {
+            // A relaunch restores the snapshot without its recent minutes. The
+            // journal still holds them, and the same replay a rebuild uses
+            // repopulates the window.
+            _ = rebuildPipelineFromJournal(reason: "resolve reference")
+            guard historyReplay == nil else {
+                lock.unlock()
+                return .replayInProgress
+            }
+        }
+
+        guard let sensorMgdl = pipeline.displayMgdl(nearest: date) else {
+            lock.unlock()
+            return .noSensorValue
+        }
+
+        var anchors = (state.calibration ?? .none).anchors
+        if let existing = anchors.first(where: {
+            abs($0.date.timeIntervalSince(date)) < 60
+        }), existing.referenceMgdl == mgdl {
+            lock.unlock()
+            return .unchanged
+        }
+        // One reference per minute: re-entering the same minute replaces it.
+        anchors.removeAll { abs($0.date.timeIntervalSince(date)) < 60 }
+        anchors.append(SibionicsCalibrationAnchor(
+            date: date,
+            referenceMgdl: mgdl,
+            sensorMgdl: sensorMgdl
+        ))
+        anchors.sort { $0.date < $1.date }
+
+        mutate { $0.calibration = SibionicsCalibration(anchors: anchors) }
+        let rebuilt = rebuildPipelineFromJournal(reason: "reference change")
+        let offset = pipeline.latestObservation?.referenceOffsetMgdl
+        let identifier = SibionicsLogger.identifier(state.identity.serial)
+        lock.unlock()
+
+        let description = offset.map { String(format: "%.1f", Double($0)) } ?? "n/a"
+        SibionicsLogger.info(
+            "reference added: \(anchors.count) active, offset \(description) mg/dL"
+                + " (\(rebuilt) journal record(s) replayed) for \(identifier)"
+        )
+        notifyStatus()
+        return .updated(rebuiltSamples: rebuilt)
+    }
+
+    /// Remove the reference taken at `date` (within a second). Returns whether
+    /// anything changed.
+    @discardableResult
+    public func removeReference(at date: Date) -> Bool {
+        lock.lock()
+        guard historyReplay == nil else {
+            lock.unlock()
+            return false
+        }
+        var anchors = (state.calibration ?? .none).anchors
+        let before = anchors.count
+        anchors.removeAll { abs($0.date.timeIntervalSince(date)) < 1 }
+        guard anchors.count != before else {
+            lock.unlock()
+            return false
+        }
+        mutate {
+            $0.calibration = anchors.isEmpty ? nil : SibionicsCalibration(anchors: anchors)
+        }
+        _ = rebuildPipelineFromJournal(reason: "reference removed")
+        let identifier = SibionicsLogger.identifier(state.identity.serial)
+        lock.unlock()
+        SibionicsLogger.info(
+            "reference removed: \(anchors.count) active for \(identifier)"
+        )
+        notifyStatus()
+        return true
+    }
+
+    /// Drop every reference. The published value returns to the factory
+    /// pipeline from the next rebuilt minute.
+    @discardableResult
+    public func clearReferences() -> Bool {
+        lock.lock()
+        guard historyReplay == nil else {
+            lock.unlock()
+            return false
+        }
+        guard state.calibration?.isEmpty == false else {
+            lock.unlock()
+            return false
+        }
+        mutate { $0.calibration = nil }
+        _ = rebuildPipelineFromJournal(reason: "references cleared")
+        let identifier = SibionicsLogger.identifier(state.identity.serial)
+        lock.unlock()
+        SibionicsLogger.info("references cleared for \(identifier)")
+        notifyStatus()
+        return true
     }
 
     // MARK: - Reset settings and reminder

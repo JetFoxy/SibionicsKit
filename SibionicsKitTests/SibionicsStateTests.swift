@@ -142,6 +142,22 @@ final class SibionicsStateTests: XCTestCase {
         XCTAssertEqual(decoded, state)
     }
 
+    func testCalibrationRoundTripsThroughRawState() throws {
+        var state = makeState()
+        let date = try XCTUnwrap(state.sessionStart).addingTimeInterval(90 * 60)
+        state.calibration = SibionicsCalibration(anchors: [
+            SibionicsCalibrationAnchor(
+                date: date,
+                referenceMgdl: 100.4,
+                sensorMgdl: 117.0
+            )
+        ])
+
+        let decoded = try XCTUnwrap(SibionicsStateDecoder.decode(state.rawState))
+        XCTAssertEqual(decoded.calibration, state.calibration)
+        XCTAssertEqual(decoded, state)
+    }
+
     func testUnknownKeysAreIgnored() throws {
         let state = makeState()
         var raw = state.rawState
