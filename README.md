@@ -132,6 +132,13 @@ To build and test outside a Loop app, open `SibionicsKit.xcworkspace`. It refere
 project and a sibling LoopKit checkout; adjust the workspace if your LoopKit checkout lives
 elsewhere.
 
+A green build is not evidence that the driver works: every defect found so far on real
+hardware lived in the transport, the session or the publication gate, which the simulator
+never exercises. Before claiming a build works, run the device procedure in
+[docs/device-testing.md](docs/device-testing.md) — build, install, launch, read the logs,
+inspect the journal, and record the outcome in
+[docs/hardware-validation.md](docs/hardware-validation.md).
+
 ## License
 
 MIT — see [LICENSE](LICENSE). Provenance, the two-tier licensing of the protocol layer and the
