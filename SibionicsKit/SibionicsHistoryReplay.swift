@@ -82,7 +82,7 @@ public struct SibionicsHistoryReplay {
     ///   (or, after a restart, the prefix the fresh pipeline had not seen yet).
     @discardableResult
     public mutating func ingest(_ samples: [SibionicsReading]) -> [SibionicsReading] {
-        let ordered = Self.orderedUnique(samples)
+        let ordered = SibionicsReadingOrder.orderedUnique(samples)
         if !ordered.isEmpty {
             journal.append(contentsOf: ordered.map { sourceSample(for: $0) })
         }
@@ -107,18 +107,6 @@ public struct SibionicsHistoryReplay {
             fed.append(reading)
         }
         return fed
-    }
-
-    /// A page may arrive in wire order (descending for some history pages) and
-    /// may repeat an index. Sorting by index and event time and keeping the
-    /// first copy makes the journaling decision independent of wire order,
-    /// which is what R57's determinism depends on.
-    private static func orderedUnique(_ samples: [SibionicsReading]) -> [SibionicsReading] {
-        let sorted = samples.sorted {
-            $0.index != $1.index ? $0.index < $1.index : $0.eventTime < $1.eventTime
-        }
-        var seen = Set<Int>()
-        return sorted.filter { seen.insert($0.index).inserted }
     }
 
     private func sourceSample(for reading: SibionicsReading) -> SibionicsSourceSample {

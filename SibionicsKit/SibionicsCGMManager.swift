@@ -849,7 +849,7 @@ public final class SibionicsCGMManager: CGMManager {
 
         // The pipeline requires ascending contiguous input; a page may arrive
         // in wire order or descending, and may repeat an index.
-        let ordered = Self.orderedUnique(readings)
+        let ordered = SibionicsReadingOrder.orderedUnique(readings)
         let now = now()
         let replayActiveBefore = historyReplay != nil
         let wasRestoring = session.status == .restoringHistory
@@ -1932,17 +1932,6 @@ public final class SibionicsCGMManager: CGMManager {
     /// Whether pre-reset notifications are being discarded until the link drops.
     var isPostResetGuardActive: Bool {
         withLock { discardUntilDisconnect }
-    }
-
-    /// Sort by index and drop repeated indices, keeping the earliest event time.
-    /// The pipeline requires ascending contiguous input and a page may arrive
-    /// in wire order.
-    private static func orderedUnique(_ readings: [SibionicsReading]) -> [SibionicsReading] {
-        let sorted = readings.sorted {
-            $0.index != $1.index ? $0.index < $1.index : $0.eventTime < $1.eventTime
-        }
-        var seen = Set<Int>()
-        return sorted.filter { seen.insert($0.index).inserted }
     }
 
     /// The publication gate (R53): non-finite and out-of-range values never
