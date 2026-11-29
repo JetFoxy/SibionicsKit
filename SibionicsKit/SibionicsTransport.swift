@@ -1,5 +1,4 @@
 import Foundation
-import SibionicsCore
 
 /// Everything the CoreBluetooth wrapper observed, translated from a delegate
 /// callback into one value the session can reason about.

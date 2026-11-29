@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import SibionicsCore
 
 /// Everything the kit must survive a relaunch with, stored as one JSON blob in
 /// the CGM manager's LoopKit `rawState`.

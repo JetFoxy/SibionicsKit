@@ -1,5 +1,4 @@
 import XCTest
-import SibionicsCore
 @testable import SibionicsKit
 
 /// Persisted state and the legacy `rawState` written by the previous

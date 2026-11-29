@@ -1,6 +1,5 @@
 import Foundation
 import LoopKit
-import SibionicsCore
 import XCTest
 @testable import SibionicsKit
 

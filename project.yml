@@ -19,10 +19,6 @@ settings:
     # them there instead of through a SwiftPM dependency (LoopKit's Package.swift is broken).
     FRAMEWORK_SEARCH_PATHS: $(inherited) $(BUILT_PRODUCTS_DIR)
 
-packages:
-  SibionicsCore:
-    path: SibionicsCore
-
 targets:
   SibionicsKit:
     type: framework
@@ -32,11 +28,11 @@ targets:
         - SibionicsKitTests
     sources:
       - path: SibionicsKit
+      - path: SibionicsCore/Sources/SibionicsCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.loopkit.SibionicsKit
     dependencies:
-      - package: SibionicsCore
       - framework: LoopKit.framework
         embed: false
 
@@ -52,7 +48,6 @@ targets:
     dependencies:
       - target: SibionicsKit
         embed: false
-      - package: SibionicsCore
       - framework: LoopKit.framework
         embed: false
       - framework: LoopKitUI.framework
@@ -95,4 +90,3 @@ targets:
       - target: SibionicsKitPlugin
         link: false
         embed: false
-      - package: SibionicsCore

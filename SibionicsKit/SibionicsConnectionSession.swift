@@ -1,5 +1,4 @@
 import Foundation
-import SibionicsCore
 
 /// The connection half of the transport: a pure function of
 /// `(event, clock) -> actions`.

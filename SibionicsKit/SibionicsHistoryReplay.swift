@@ -1,5 +1,4 @@
 import Foundation
-import SibionicsCore
 
 /// Replays a sensor's own history into the vendor pipeline, one contiguous
 /// index at a time.

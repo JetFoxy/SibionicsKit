@@ -1,7 +1,6 @@
 import Combine
 import Foundation
 import LoopKit
-import SibionicsCore
 import SibionicsKit
 
 /// Persisted onboarding choices: the sensor model the user picked.

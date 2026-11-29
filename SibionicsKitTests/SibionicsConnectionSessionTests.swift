@@ -1,5 +1,4 @@
 import XCTest
-import SibionicsCore
 @testable import SibionicsKit
 
 /// Recorded event scripts for the transport state machine. Every script advances

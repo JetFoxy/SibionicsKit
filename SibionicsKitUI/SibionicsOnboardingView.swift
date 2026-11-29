@@ -1,6 +1,5 @@
 import LoopKit
 import LoopKitUI
-import SibionicsCore
 import SibionicsKit
 import SwiftUI
 

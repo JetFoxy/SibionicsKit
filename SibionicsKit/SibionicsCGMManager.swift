@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import HealthKit
 import LoopKit
-import SibionicsCore
 
 /// One status message the kit asks LoopKit to show.
 public struct SibionicsStatusHighlight: DeviceStatusHighlight, Equatable {

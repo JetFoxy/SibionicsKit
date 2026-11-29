@@ -1,7 +1,6 @@
 import CoreBluetooth
 import CryptoKit
 import Foundation
-import SibionicsCore
 
 /// The vendor's GATT identifiers, exactly as `SibionicsConstants.kt` declares
 /// them. They are full 128-bit constants rather than hex parsed at runtime, so a
