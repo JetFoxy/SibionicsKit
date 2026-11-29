@@ -9,6 +9,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
       - name: Verify generated files
         run: Scripts/verify-generated.sh
       - name: Test SibionicsCore
