@@ -63,8 +63,9 @@ public enum SibionicsDecoder {
         return readings
     }
 
-    /// Decrypt, enforce the declared length, strip `[length, opcode]` and hand
-    /// the V120 payload to `SibionicsPackets` through its AA55 entry point.
+    /// Decrypt, require the V120 glucose opcode, enforce the declared length,
+    /// strip `[length, opcode]` and hand the payload to `SibionicsPackets`
+    /// through its AA55 entry point.
     private static func v120Readings(_ encrypted: [UInt8]) -> [SibionicsReading]? {
         let plaintext = SibionicsKeys.decrypt(encrypted)
         guard plaintext.count > 9,
@@ -73,6 +74,8 @@ public enum SibionicsDecoder {
         else { return nil }
 
         let opcode = plaintext[1]
+        guard opcode == 0x08 else { return nil }
+
         let payload = Array(plaintext[2 ..< (plaintext.count - 1)])
         let envelope = SibionicsFraming.aa55(command: opcode, payload: payload)
 

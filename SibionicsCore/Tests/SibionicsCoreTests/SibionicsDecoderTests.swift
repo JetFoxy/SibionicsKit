@@ -346,6 +346,36 @@ final class SibionicsDecoderTests: XCTestCase {
         )
     }
 
+    /// A decrypted frame carrying the Chinese data opcode (0x09) is not a V120
+    /// data frame. Re-framing it as AA55 09 would decode a Chinese-width page
+    /// out of a V120 ciphertext; Kotlin and the Swift baseline reject any
+    /// opcode other than 0x08 before the re-frame.
+    func testDecryptedNonDataOpcodeIsRejected() {
+        let chinese = chineseFrame(entries: [
+            (
+                index: 258, temp: 360, impedance: 500, glucose: 72,
+                status: 0, numUnreceived: 0, addtime: 0
+            )
+        ])
+        let body = chinese[2 ..< (chinese.count - 1)]
+        var plaintext = [UInt8(body.count + 1)]
+        plaintext.append(contentsOf: body)
+        plaintext.append(SibionicsKeys.checksum(plaintext))
+        XCTAssertEqual(Int(plaintext[0]), plaintext.count - 1)
+        XCTAssertTrue(SibionicsKeys.verifyChecksum(plaintext))
+
+        XCTAssertNil(
+            SibionicsDecoder.readings(
+                from: SibionicsKeys.encrypt(plaintext), variant: .chinese, history: false
+            ),
+            "a decrypted 0x09 frame must not be decoded with the Chinese width"
+        )
+        XCTAssertNotNil(
+            SibionicsDecoder.readings(from: chinese, variant: .chinese, history: false),
+            "the plaintext AA55 09 frame still decodes"
+        )
+    }
+
     func testBadChecksumIsRejected() {
         var plaintext = v120Plaintext(
             baseIndex: 10,
