@@ -35,6 +35,21 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         func stop() {}
     }
 
+    /// Discovery is the one part of pairing that needs a radio, so the view
+    /// model is always driven through this list here.
+    private final class FakeScanner: SibionicsScanning {
+        var onUpdate: (([SibionicsDiscoveredSensor]) -> Void)?
+        private(set) var startCount = 0
+        private(set) var stopCount = 0
+
+        func start() { startCount += 1 }
+        func stop() { stopCount += 1 }
+
+        func push(_ sensors: [SibionicsDiscoveredSensor]) {
+            onUpdate?(sensors)
+        }
+    }
+
     private var journalDirectories: [URL] = []
 
     override func tearDown() {
@@ -87,7 +102,10 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         )
     }
 
-    private func makeViewModel(store: SibionicsOnboardingStore) -> SibionicsSettingsViewModel {
+    private func makeViewModel(
+        store: SibionicsOnboardingStore,
+        scanner: SibionicsScanning? = nil
+    ) -> SibionicsSettingsViewModel {
         SibionicsSettingsViewModel(
             store: store,
             now: { [clock] in clock.date },
@@ -102,7 +120,8 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
                     journalDirectory: directory,
                     now: { [clock] in clock.date }
                 )
-            }
+            },
+            scanner: scanner
         )
     }
 
@@ -269,6 +288,168 @@ final class SibionicsOnboardingViewModelTests: XCTestCase {
         XCTAssertTrue(sibionics2Entry.pair())
         XCTAssertNotNil(sibionics2Entry.manager)
         XCTAssertEqual(sibionics2Entry.manager?.currentState.identity.serial, "4567890ABCD")
+    }
+
+    // MARK: - BLE discovery
+
+    /// A full GS1 label whose short code decodes: pairing it must not claim a
+    /// sensitivity fallback.
+    private let decodableQR =
+        "\u{1D}0106972831641476112601011727010110LT4TEST0001\u{1D}21P123456781234AA1"
+
+    private func discovered(name: String?, rssi: Int = -50) -> SibionicsDiscoveredSensor {
+        SibionicsDiscoveredSensor(id: UUID(), name: name, rssi: rssi)
+    }
+
+    private func search(store: SibionicsOnboardingStore = MemoryStore(),
+                        scanner: FakeScanner,
+                        variant: SibionicsVariant = .eu) -> SibionicsSettingsViewModel {
+        let viewModel = makeViewModel(store: store, scanner: scanner)
+        viewModel.selectVariant(variant)
+        viewModel.beginScanning()
+        viewModel.startSearch()
+        return viewModel
+    }
+
+    func testDiscoverySelectionReviewsTheDerivedIdentity() {
+        let scanner = FakeScanner()
+        let viewModel = search(scanner: scanner, variant: .eu)
+
+        XCTAssertEqual(viewModel.step, .findDevice)
+        XCTAssertTrue(viewModel.isSearching)
+        XCTAssertEqual(scanner.startCount, 1)
+
+        let sensor = discovered(name: "7010N9NY80Z", rssi: -42)
+        scanner.push([sensor])
+        XCTAssertEqual(viewModel.discoveredSensors, [sensor])
+
+        XCTAssertTrue(viewModel.select(discovered: sensor))
+        guard case let .review(identity) = viewModel.step else {
+            return XCTFail("selecting a named advertiser must advance to identity review")
+        }
+        XCTAssertEqual(identity.serial, "7010N9NY80Z")
+        XCTAssertEqual(identity.shortCode, "7010N9NY")
+        XCTAssertEqual(identity.variant, .eu)
+        XCTAssertNil(identity.probeCode)
+        XCTAssertNil(viewModel.errorMessage)
+        // Discovery stops as soon as a sensor is accepted.
+        XCTAssertFalse(viewModel.isSearching)
+        XCTAssertEqual(scanner.stopCount, 1)
+    }
+
+    func testNamelessSensorCannotBeSelected() {
+        let scanner = FakeScanner()
+        let viewModel = search(scanner: scanner, variant: .eu)
+
+        let sensor = discovered(name: nil)
+        scanner.push([sensor])
+        XCTAssertEqual(viewModel.discoveredSensors, [sensor])
+
+        XCTAssertFalse(viewModel.select(discovered: sensor))
+        XCTAssertEqual(viewModel.step, .findDevice)
+        XCTAssertNil(viewModel.identity)
+        XCTAssertEqual(
+            viewModel.errorMessage,
+            SibionicsUILocalized.string(
+                "onboarding.findDevice.error.noName",
+                fallback: "This nearby device does not advertise a sensor name, so it cannot be identified. Scan the label instead."
+            )
+        )
+        // The list and the radio stay usable after the refusal.
+        XCTAssertTrue(viewModel.isSearching)
+        XCTAssertEqual(scanner.stopCount, 0)
+        XCTAssertEqual(viewModel.discoveredSensors, [sensor])
+    }
+
+    func testUndecodableShortCodeWarnsAboutTheSensitivityFallback() {
+        let scanner = FakeScanner()
+        let viewModel = search(scanner: scanner, variant: .eu)
+
+        // "LT4TEST0001" is an advertisement-shaped name whose eight-character
+        // short code ("0001LT4T") carries no sensitivity token, so pairing falls
+        // back to the model default.
+        let sensor = discovered(name: "LT4TEST0001")
+        scanner.push([sensor])
+        XCTAssertTrue(viewModel.select(discovered: sensor))
+
+        XCTAssertEqual(
+            viewModel.pairingWarnings,
+            [SibionicsUILocalized.string(
+                "onboarding.review.sensitivityFallback",
+                fallback: "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this."
+            )]
+        )
+    }
+
+    func testSibionics2WithoutAProbeCodeWarns() {
+        let scanner = FakeScanner()
+        let viewModel = search(scanner: scanner, variant: .sibionics2)
+
+        // This name's short code decodes (ABCD1234), so the only missing fact is
+        // the probe code, which a BLE name can never carry.
+        let sensor = discovered(name: "ABCD1234567")
+        scanner.push([sensor])
+        XCTAssertTrue(viewModel.select(discovered: sensor))
+
+        guard case let .review(identity) = viewModel.step else {
+            return XCTFail("a named SIBIONICS2 advertiser must advance to review")
+        }
+        XCTAssertNil(identity.probeCode)
+        XCTAssertTrue(SibionicsSensitivity.decodes(identity.shortCode))
+        XCTAssertEqual(
+            viewModel.pairingWarnings,
+            [SibionicsUILocalized.string(
+                "onboarding.review.probeCodeMissing",
+                fallback: "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this."
+            )]
+        )
+    }
+
+    func testQRPairingWithADecodableShortCodeHasNoWarning() {
+        let viewModel = makeViewModel(store: MemoryStore())
+        viewModel.selectVariant(.eu)
+        viewModel.beginScanning()
+
+        XCTAssertTrue(viewModel.submitQR(decodableQR))
+        guard case let .review(identity) = viewModel.step else {
+            return XCTFail("the GS1 label must advance to identity review")
+        }
+        XCTAssertEqual(identity.shortCode, "56781234")
+        XCTAssertTrue(SibionicsSensitivity.decodes(identity.shortCode))
+        XCTAssertTrue(viewModel.pairingWarnings.isEmpty)
+    }
+
+    func testSearchStartAndStopAreIdempotentAndStopOnAccept() {
+        let scanner = FakeScanner()
+        let viewModel = makeViewModel(store: MemoryStore(), scanner: scanner)
+        viewModel.selectVariant(.eu)
+        viewModel.beginScanning()
+
+        viewModel.startSearch()
+        viewModel.startSearch()
+        XCTAssertEqual(viewModel.step, .findDevice)
+        XCTAssertEqual(scanner.startCount, 1)
+
+        viewModel.stopSearch()
+        viewModel.stopSearch()
+        XCTAssertEqual(scanner.stopCount, 1)
+        XCTAssertFalse(viewModel.isSearching)
+
+        // Leaving and re-entering keeps the one scanner.
+        viewModel.startSearch()
+        XCTAssertEqual(scanner.startCount, 2)
+        let sensor = discovered(name: "7010N9NY80Z")
+        scanner.push([sensor])
+        XCTAssertTrue(viewModel.select(discovered: sensor))
+        XCTAssertEqual(scanner.stopCount, 2)
+
+        // Back from the list to the label scanner also stops discovery.
+        let back = FakeScanner()
+        let second = search(scanner: back)
+        second.returnToScanner()
+        XCTAssertEqual(second.step, .scanQR)
+        XCTAssertEqual(back.stopCount, 1)
+        XCTAssertFalse(second.isSearching)
     }
 
     // MARK: - Post-pair activity

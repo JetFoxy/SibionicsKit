@@ -59,6 +59,9 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     public enum Step: Equatable {
         case chooseVariant
         case scanQR
+        /// The BLE-only pairing path: no label, so no variant detection and no
+        /// probe code. The user picks a model first and selects an advertiser.
+        case findDevice
         case review(SibionicsIdentity)
         case progress
     }
@@ -140,10 +143,20 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     /// last word, so a tapped reset can legitimately write nothing.
     @Published public private(set) var resetMessage: String?
     @Published public private(set) var manager: SibionicsCGMManager?
+    /// The nearby FF30 advertisers, strongest first. Empty until the first
+    /// report and after leaving the discovery screen.
+    @Published public private(set) var discoveredSensors: [SibionicsDiscoveredSensor] = []
+    /// Set while the discovery radio is on.
+    @Published public private(set) var isSearching = false
+    /// What the BLE-only path could not learn from the label. Shown on review so
+    /// a fallback sensitivity is never silent.
+    @Published public private(set) var pairingWarnings: [String] = []
 
     public let store: SibionicsOnboardingStore
     private let now: () -> Date
     private let makeManager: ManagerFactory
+    private let injectedScanner: SibionicsScanning?
+    private var scanner: SibionicsScanning?
     private var statusObserver: StatusObserver?
 
     /// - Parameters:
@@ -153,14 +166,19 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     ///   - now: the clock the warm-up countdown uses.
     ///   - makeManager: builds the manager at pairing. Tests inject a fake
     ///     transport; production uses the CoreBluetooth transport.
+    ///   - scanner: BLE discovery, injectable for tests. Nil builds the real
+    ///     scanner lazily, on the first search, so constructing the view model
+    ///     never starts CoreBluetooth.
     public init(
         manager: SibionicsCGMManager? = nil,
         store: SibionicsOnboardingStore = SibionicsOnboardingDefaultsStore(),
         now: @escaping () -> Date = Date.init,
-        makeManager: ManagerFactory? = nil
+        makeManager: ManagerFactory? = nil,
+        scanner: SibionicsScanning? = nil
     ) {
         self.store = store
         self.now = now
+        self.injectedScanner = scanner
         self.makeManager = makeManager ?? { identity, sensitivity in
             SibionicsCGMManager(identity: identity, sensitivity: sensitivity)
         }
@@ -192,18 +210,102 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         isExperimentalConfirmed = variant.isHardwareVerified
         showsExperimentalConfirmation = false
         errorMessage = nil
+        pairingWarnings = []
         store.selectedVariant = variant
     }
 
     public func beginScanning() {
         errorMessage = nil
+        pairingWarnings = []
         step = .scanQR
     }
 
     public func returnToVariantSelection() {
+        stopSearch()
         errorMessage = nil
         identity = nil
+        discoveredSensors = []
+        pairingWarnings = []
         step = .chooseVariant
+    }
+
+    // MARK: - BLE discovery
+
+    /// Open the nearby-sensor screen and start the scan.
+    ///
+    /// Discovery can only offer what an FF30 advertisement carries: a name and
+    /// an RSSI. The model was chosen before this screen, and the label's short
+    /// code and probe code are unavailable here, so ``pairingWarnings`` explains
+    /// the sensitivity fallback on review.
+    public func startSearch() {
+        guard step == .scanQR || step == .findDevice else { return }
+        step = .findDevice
+        guard !isSearching else { return }
+
+        errorMessage = nil
+        discoveredSensors = []
+        isSearching = true
+
+        let scanner = activeScanner()
+        scanner.onUpdate = { [weak self] sensors in
+            self?.applyDiscovered(sensors)
+        }
+        scanner.start()
+    }
+
+    /// Stop the radio. Idempotent, and safe to call from any screen.
+    public func stopSearch() {
+        guard isSearching else { return }
+        isSearching = false
+        scanner?.stop()
+    }
+
+    /// Back to the label scanner from the nearby-sensor screen.
+    public func returnToScanner() {
+        stopSearch()
+        discoveredSensors = []
+        pairingWarnings = []
+        errorMessage = nil
+        identity = nil
+        step = .scanQR
+    }
+
+    /// Accept one advertiser as the sensor to review.
+    ///
+    /// A nameless advertiser cannot be identified: the derivation needs a name.
+    /// That is not the sensor's fault, so the list stays and the error says to
+    /// scan the label. An accepted sensor stops discovery before review.
+    @discardableResult
+    public func select(discovered sensor: SibionicsDiscoveredSensor) -> Bool {
+        guard step == .findDevice else { return false }
+
+        guard let identity = SibionicsQR.identity(
+            raw: "",
+            variant: selectedVariant,
+            bleName: sensor.name ?? ""
+        ) else {
+            errorMessage = SibionicsUILocalized.string(
+                "onboarding.findDevice.error.noName",
+                fallback: "This nearby device does not advertise a sensor name, so it cannot be identified. Scan the label instead."
+            )
+            return false
+        }
+
+        stopSearch()
+        accept(identity)
+        return true
+    }
+
+    private func activeScanner() -> SibionicsScanning {
+        if let scanner { return scanner }
+        let created = injectedScanner ?? SibionicsSensorScanner()
+        scanner = created
+        return created
+    }
+
+    private func applyDiscovered(_ sensors: [SibionicsDiscoveredSensor]) {
+        guard step == .findDevice else { return }
+        discoveredSensors = sensors
     }
 
     /// Report a camera problem on the scanner screen. It uses the same field as
@@ -289,7 +391,31 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     private func accept(_ identity: SibionicsIdentity) {
         self.identity = identity
         errorMessage = nil
+        pairingWarnings = Self.warnings(for: identity)
         step = .review(identity)
+    }
+
+    /// The label facts a BLE-name pairing cannot supply. Both conditions mean
+    /// ``SibionicsSensitivity/sensitivityFor`` falls back instead of reading this
+    /// sensor's own token, so the user is told before pairing.
+    private static func warnings(for identity: SibionicsIdentity) -> [String] {
+        var warnings: [String] = []
+
+        if !SibionicsSensitivity.decodes(identity.shortCode) {
+            warnings.append(SibionicsUILocalized.string(
+                "onboarding.review.sensitivityFallback",
+                fallback: "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this."
+            ))
+        }
+
+        if identity.variant == .sibionics2, identity.probeCode == nil {
+            warnings.append(SibionicsUILocalized.string(
+                "onboarding.review.probeCodeMissing",
+                fallback: "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this."
+            ))
+        }
+
+        return warnings
     }
 
     private static func rejectedQRMessage(for raw: String) -> String {

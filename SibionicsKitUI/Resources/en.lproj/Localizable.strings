@@ -129,6 +129,19 @@
 "onboarding.camera.missing" = "No camera is available on this device.";
 "onboarding.camera.failed" = "The camera could not be started.";
 
+/* Onboarding: nearby-sensor discovery, the label-free pairing path */
+"onboarding.title.findDevice" = "Nearby Sensors";
+"onboarding.scanner.findNearby" = "Find nearby";
+"onboarding.findDevice.instruction" = "Sensors that are running nearby appear here, strongest first. Tap the one to pair.";
+"onboarding.findDevice.section" = "Nearby sensors";
+"onboarding.findDevice.searching" = "Looking for nearby sensors…";
+"onboarding.findDevice.empty" = "No sensor found yet. Keep the sensor nearby, or scan the label instead.";
+"onboarding.findDevice.unnamed" = "Unnamed device";
+"onboarding.findDevice.rssi" = "%ld dBm";
+"onboarding.findDevice.scanInstead" = "Scan the label instead";
+"onboarding.findDevice.footer" = "A nearby sensor does not reveal its model or the code printed on its label. Scanning the label reads both and can give a more precise sensitivity.";
+"onboarding.findDevice.error.noName" = "This nearby device does not advertise a sensor name, so it cannot be identified. Scan the label instead.";
+
 /* Onboarding: identity review */
 "onboarding.review.section" = "Sensor";
 "onboarding.review.model" = "Model";
@@ -137,6 +150,9 @@
 "onboarding.review.shortCode" = "Short code";
 "onboarding.review.experimentalWarning" = "This model is experimental and has not been tested on real hardware. Confirm before pairing.";
 "onboarding.review.pair" = "Pair sensor";
+"onboarding.review.warnings" = "Before you pair";
+"onboarding.review.sensitivityFallback" = "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this.";
+"onboarding.review.probeCodeMissing" = "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this.";
 "onboarding.review.warmup" = "Warm-up takes about %ld hours. Readings are not available until it ends.";
 
 /* Onboarding: post-pair status */

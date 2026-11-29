@@ -116,6 +116,50 @@ final class SibionicsIdentityTests: XCTestCase {
         XCTAssertEqual(xptForm?.probeCode, Fixture.xptCode)
     }
 
+    /// The BLE-only pairing path derives its identity from an advertised name.
+    /// Pin one plausible advertisement name per family so the view model cannot
+    /// silently start reviewing a different serial or short code.
+    func testBleNameIdentityPinsOneNamePerFamily() {
+        let fixtures: [(variant: SibionicsVariant, name: String, serial: String, shortCode: String)] = [
+            (.eu, "7010N9NY80Z", "7010N9NY80Z", "7010N9NY"),
+            (.hematonix, "YEZ1450H", "YEZ1450H", "YEZ1450H"),
+            (.chinese, "GEPD802J", "GEPD802J", "GEPD802J"),
+            (.sibionics2, "P225000000", "P225000000", "0P225000"),
+            (.gs3, "GS3BATCH001", "GS3BATCH001", "GS3BATCH"),
+        ]
+
+        for fixture in fixtures {
+            let identity = SibionicsQR.identity(
+                raw: "",
+                variant: fixture.variant,
+                bleName: fixture.name
+            )
+            XCTAssertEqual(identity?.serial, fixture.serial, fixture.variant.rawValue)
+            XCTAssertEqual(identity?.shortCode, fixture.shortCode, fixture.variant.rawValue)
+            XCTAssertEqual(identity?.variant, fixture.variant)
+            XCTAssertEqual(identity?.batch, "")
+            // A name is all the advertisement carries: the label's probe code
+            // cannot be reconstructed from it.
+            XCTAssertNil(identity?.probeCode, fixture.variant.rawValue)
+        }
+
+        // Without a name there is no identity at all, which is what the
+        // discovery screen reports instead of pairing a nameless advertiser.
+        for variant in SibionicsVariant.allCases {
+            XCTAssertNil(SibionicsQR.identity(raw: "", variant: variant, bleName: ""))
+            XCTAssertNil(SibionicsQR.identity(raw: "", variant: variant, bleName: "  \u{1D} "))
+        }
+    }
+
+    func testShortCodeDecodeCheckMatchesTheSensitivityFallback() {
+        XCTAssertTrue(SibionicsSensitivity.decodes("ABCD1234"))
+        XCTAssertTrue(SibionicsSensitivity.decodes("1234"))
+        XCTAssertTrue(SibionicsSensitivity.decodes("56781234"))
+        XCTAssertFalse(SibionicsSensitivity.decodes("0001LT4T"))
+        XCTAssertFalse(SibionicsSensitivity.decodes("7010N9NY"))
+        XCTAssertFalse(SibionicsSensitivity.decodes(nil))
+    }
+
     func testLeadingFNC1IsTrimmedBeforeTheIdentityWindow() {
         // Java's String.trim() — used by the Kotlin source — strips the leading FNC1.
         // The window indices are absolute, so keeping that byte shifts every character.

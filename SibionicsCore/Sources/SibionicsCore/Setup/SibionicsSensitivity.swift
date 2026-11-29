@@ -48,6 +48,15 @@ public enum SibionicsSensitivity {
         return defaultSensitivity
     }
 
+    /// Whether a short code carries a decodable sensitivity token.
+    ///
+    /// A pairing path that never had a label, such as the BLE-name discovery,
+    /// uses this to tell the user that `sensitivityFor` will fall back instead of
+    /// pretending a reading from an arbitrary name was decoded.
+    public static func decodes(_ shortCode: String?) -> Bool {
+        tryDecode(shortCode) != nil
+    }
+
     static func tryDecode(_ shortCode: String?) -> Float? {
         let token = String(normalizeBleName(shortCode).suffix(4))
         guard token.count == 4 else { return nil }

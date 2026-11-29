@@ -16,6 +16,9 @@ struct SibionicsOnboardingView: View {
 
     /// The typed serial or pasted GS1 code, for a camera that cannot be used.
     @State private var manualEntry = ""
+    /// True once the discovery screen has waited long enough to say it found
+    /// nothing. The message still hides if a sensor arrives late.
+    @State private var searchTimedOut = false
 
     var body: some View {
         content
@@ -92,6 +95,15 @@ struct SibionicsOnboardingView: View {
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
             }
+            .task(id: viewModel.step) {
+                // A discovery screen that has been empty for a few seconds says
+                // so instead of spinning forever.
+                guard viewModel.step == .findDevice else { return }
+                searchTimedOut = false
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled else { return }
+                searchTimedOut = true
+            }
     }
 
     private var navigationTitle: String {
@@ -105,6 +117,11 @@ struct SibionicsOnboardingView: View {
             return SibionicsUILocalized.string(
                 "onboarding.title.scan",
                 fallback: "Scan Sensor"
+            )
+        case .findDevice:
+            return SibionicsUILocalized.string(
+                "onboarding.title.findDevice",
+                fallback: "Nearby Sensors"
             )
         case .review:
             return SibionicsUILocalized.string(
@@ -132,6 +149,8 @@ struct SibionicsOnboardingView: View {
             variantSection
         case .scanQR:
             scannerSection
+        case .findDevice:
+            findDeviceSection
         case let .review(identity):
             reviewSection(identity)
         case .progress:
@@ -245,6 +264,19 @@ struct SibionicsOnboardingView: View {
                 manualEntryBox
 
                 Button {
+                    viewModel.startSearch()
+                } label: {
+                    Label(
+                        SibionicsUILocalized.string(
+                            "onboarding.scanner.findNearby",
+                            fallback: "Find nearby"
+                        ),
+                        systemImage: "antenna.radiowaves.left.and.right"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button {
                     viewModel.returnToVariantSelection()
                 } label: {
                     Text(SibionicsUILocalized.string(
@@ -306,6 +338,113 @@ struct SibionicsOnboardingView: View {
         }
     }
 
+    // MARK: - Nearby sensors
+
+    /// The label-free path. Only a name and a signal strength are available, so
+    /// the model was chosen before this screen and the review will say what the
+    /// label would have supplied.
+    private var findDeviceSection: some View {
+        List {
+            Section {
+                Text(SibionicsUILocalized.string(
+                    "onboarding.findDevice.instruction",
+                    fallback: "Sensors that are running nearby appear here, strongest first. Tap the one to pair."
+                ))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+
+            if let error = viewModel.errorMessage {
+                Section {
+                    Label {
+                        Text(error)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            Section(SibionicsUILocalized.string(
+                "onboarding.findDevice.section",
+                fallback: "Nearby sensors"
+            )) {
+                if viewModel.discoveredSensors.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text(searchTimedOut
+                            ? SibionicsUILocalized.string(
+                                "onboarding.findDevice.empty",
+                                fallback: "No sensor found yet. Keep the sensor nearby, or scan the label instead."
+                            )
+                            : SibionicsUILocalized.string(
+                                "onboarding.findDevice.searching",
+                                fallback: "Looking for nearby sensors…"
+                            ))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                } else {
+                    ForEach(viewModel.discoveredSensors) { sensor in
+                        Button {
+                            viewModel.select(discovered: sensor)
+                        } label: {
+                            HStack(alignment: .firstTextBaseline) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(sensor.name ?? SibionicsUILocalized.string(
+                                        "onboarding.findDevice.unnamed",
+                                        fallback: "Unnamed device"
+                                    ))
+                                    .foregroundStyle(.primary)
+                                    Text(String(
+                                        format: SibionicsUILocalized.string(
+                                            "onboarding.findDevice.rssi",
+                                            fallback: "%ld dBm"
+                                        ),
+                                        sensor.rssi
+                                    ))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    viewModel.returnToScanner()
+                } label: {
+                    Label(
+                        SibionicsUILocalized.string(
+                            "onboarding.findDevice.scanInstead",
+                            fallback: "Scan the label instead"
+                        ),
+                        systemImage: "qrcode.viewfinder"
+                    )
+                }
+            } footer: {
+                Text(SibionicsUILocalized.string(
+                    "onboarding.findDevice.footer",
+                    fallback: "A nearby sensor does not reveal its model or the code printed on its label. Scanning the label reads both and can give a more precise sensitivity."
+                ))
+            }
+
+            Section {
+                unofficialFooter
+            }
+        }
+        .onDisappear { viewModel.stopSearch() }
+    }
+
     // MARK: - Identity review
 
     private func reviewSection(_ identity: SibionicsIdentity) -> some View {
@@ -344,6 +483,24 @@ struct SibionicsOnboardingView: View {
                     ),
                     value: identity.shortCode
                 )
+            }
+
+            if !viewModel.pairingWarnings.isEmpty {
+                Section {
+                    ForEach(viewModel.pairingWarnings, id: \.self) { warning in
+                        Label {
+                            Text(warning)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                } header: {
+                    Text(SibionicsUILocalized.string(
+                        "onboarding.review.warnings",
+                        fallback: "Before you pair"
+                    ))
+                }
             }
 
             if !identity.variant.isHardwareVerified, !viewModel.isExperimentalConfirmed {
