@@ -117,10 +117,11 @@ public enum SibionicsKeys {
 /// V120 handshake packet builders, ported from the builders in
 /// `SibionicsProtocol.kt` / `SiBionicsProtocol.swift`.
 ///
-/// Every builder except `reset()` returns an RC4 ciphertext whose plaintext is
-/// `[length, opcode, payload..., checksum]`. The plaintext `length` byte is the
-/// index of the checksum byte. `reset()` is the direct FF32 command and is not
-/// RC4-wrapped.
+/// Every builder returns an RC4 ciphertext whose plaintext is
+/// `[length, opcode, payload..., checksum]`, except `reset()` and
+/// `chineseDataRequest`, which return plaintext. The plaintext `length` byte is
+/// the index of the checksum byte. `reset()` is the direct FF32 command and
+/// `chineseDataRequest` is a plaintext `AA 55 07` frame; neither is RC4-wrapped.
 public enum SibionicsHandshake {
     private static let authLength: UInt8 = 0x19
     private static let activationLength: UInt8 = 0x0A
