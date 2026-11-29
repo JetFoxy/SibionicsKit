@@ -151,7 +151,7 @@ public final class SibionicsCGMManager: CGMManager {
     private var historyReplay: SibionicsHistoryReplay?
     /// The highest index already fed to the live pipeline. A page that repeats
     /// an index at or below it is a duplicate, not a reading.
-    private var pipelineFrontier: Int?
+    private(set) var pipelineFrontier: Int?
     /// Indices already delivered to LoopKit/HealthKit for the current sensor
     /// session. Cleared on a restart, kept when a clock-filled sync epoch is
     /// refined by sensor evidence.
@@ -183,6 +183,10 @@ public final class SibionicsCGMManager: CGMManager {
     /// The one jump a fresh pairing is allowed has been sent. A later page,
     /// including one the launch replay asked for, must not request it again.
     private var hasFastForwardedBackfill = false
+    /// How many contiguous minutes the fast-forward jump leaves below "now".
+    /// The vendor core stays cold with a single-page run-up: the first page
+    /// after the jump must already be a series for it to produce a value.
+    static let fastForwardRunUp = 8
     /// The fast-forward was sent and the sensor is still flushing the wear's
     /// beginning. Those pages are journaled but never published.
     private var suppressingBackfillPages = false
@@ -1018,11 +1022,16 @@ public final class SibionicsCGMManager: CGMManager {
         )
         guard target > newest.index else { return false }
 
+        // The vendor core derives its state from the index sequence and needs a
+        // contiguous run-up before it emits a value. Landing the jump exactly on
+        // "now" left it cold and published nothing, so ask for the minutes just
+        // below the estimate instead.
+        let requested = max(target - Self.fastForwardRunUp, newest.index + 1)
         hasFastForwardedBackfill = true
-        requestHistory(from: target)
-        pipelineFrontier = target - 1
+        requestHistory(from: requested)
+        pipelineFrontier = requested - 1
         suppressingBackfillPages = true
-        SibionicsLogger.info("fast-forwarded history to index \(target)")
+        SibionicsLogger.info("fast-forwarded history to index \(requested)")
         return true
     }
 

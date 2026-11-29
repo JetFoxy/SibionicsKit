@@ -216,6 +216,36 @@ final class SibionicsCGMManagerTests: XCTestCase {
         }
     }
 
+    // MARK: - Fresh-pairing fast-forward
+
+    func testFastForwardRequestsARunUpOfContiguousMinutes() throws {
+        let clock = Clock()
+        let (manager, transport) = makeManager(clock: clock)
+        driveToStreaming(transport)
+
+        // A fresh pairing asks from index 0, so the sensor answers with the
+        // wear's first minute. This page is 70 minutes old: the estimate for
+        // "now" is index 71, and the jump must leave a contiguous run-up.
+        let firstMinute = clock.date.addingTimeInterval(-70 * 60)
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(
+                baseIndex: 1,
+                baseEventTime: UInt32(firstMinute.timeIntervalSince1970),
+                entries: entries(count: 3)
+            )
+        ))
+
+        XCTAssertEqual(
+            transport.sent.last,
+            SibionicsSessionAction.write(
+                writeTag,
+                Data(SibionicsHandshake.dataRequest(lastIndex: 63))
+            )
+        )
+        XCTAssertEqual(manager.pipelineFrontier, 62)
+    }
+
     // MARK: - Warm-up
 
     func testWarmupSuppressesReadings() {

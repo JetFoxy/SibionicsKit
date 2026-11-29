@@ -48,6 +48,23 @@ final class SibionicsConnectionSessionTests: XCTestCase {
         Data(SibionicsFraming.aa55(command: 0x09, payload: [0x00]))
     }
 
+    /// An opcode-`0x08` frame that is not the five-byte handshake: classified as
+    /// a V120 data page even though the session itself never decodes it.
+    private func v120DataFrame() -> Data {
+        var plaintext: [UInt8] = [0x05, 0x08, 0x00, 0x00, 0x00, 0x00]
+        plaintext[5] = SibionicsKeys.checksum(Array(plaintext[0 ..< 5]))
+        return Data(SibionicsKeys.encrypt(plaintext))
+    }
+
+    /// Complete the V120 handshake and take the first page, leaving the session
+    /// in `.streaming` with one poll armed.
+    private func stream(_ session: SibionicsConnectionSession) {
+        openLink(session, address: address)
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x01)))
+        _ = session.handle(.notification(notifyTag, v120Handshake(0x08)))
+        _ = session.handle(.notification(notifyTag, v120DataFrame()))
+    }
+
     private func reading(index: Int, at date: Date) -> SibionicsReading {
         SibionicsReading(
             index: index,
@@ -608,6 +625,70 @@ final class SibionicsConnectionSessionTests: XCTestCase {
             [.write(writeTag, Data(auth)), .publishStatus(.authenticating)]
         )
         XCTAssertEqual(session.status, .authenticating)
+    }
+
+    // MARK: - V120 streaming poll
+
+    func testV120StreamingPollsEveryMinute() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        stream(session)
+        XCTAssertEqual(session.status, .streaming)
+        session.setLastIndex(11_460)
+
+        let poll = try XCTUnwrap(session.deadlines.first { $0.kind == .v120DataPoll })
+        XCTAssertEqual(poll.date, clock.date.addingTimeInterval(60))
+
+        clock.date = clock.date.addingTimeInterval(60)
+        XCTAssertEqual(
+            session.tick(),
+            [.write(writeTag, Data(SibionicsHandshake.dataRequest(lastIndex: 11_460)))]
+        )
+        XCTAssertEqual(session.deadlines.filter { $0.kind == .v120DataPoll }.count, 1)
+
+        clock.date = clock.date.addingTimeInterval(60)
+        XCTAssertEqual(
+            session.tick(),
+            [.write(writeTag, Data(SibionicsHandshake.dataRequest(lastIndex: 11_460)))]
+        )
+    }
+
+    func testV120PageRearmsThePoll() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        stream(session)
+
+        clock.date = clock.date.addingTimeInterval(30)
+        XCTAssertEqual(session.handle(.notification(notifyTag, v120DataFrame())), [])
+
+        let poll = try XCTUnwrap(session.deadlines.first { $0.kind == .v120DataPoll })
+        XCTAssertEqual(poll.date, clock.date.addingTimeInterval(60))
+
+        clock.date = clock.date.addingTimeInterval(59)
+        XCTAssertEqual(session.tick(), [])
+
+        clock.date = clock.date.addingTimeInterval(1)
+        XCTAssertEqual(
+            session.tick(),
+            [.write(writeTag, Data(SibionicsHandshake.dataRequest(lastIndex: 0)))]
+        )
+    }
+
+    func testV120PollStopsOnDisconnect() throws {
+        let clock = Clock()
+        let session = makeSession(clock: clock)
+        stream(session)
+
+        XCTAssertEqual(
+            session.handle(.disconnected(URLError(.networkConnectionLost))),
+            [.publishStatus(.connecting)]
+        )
+        XCTAssertFalse(session.deadlines.contains { $0.kind == .v120DataPoll })
+
+        clock.date = clock.date.addingTimeInterval(60)
+        XCTAssertEqual(session.tick(), [])
+        XCTAssertEqual(session.tick(), [])
+        XCTAssertFalse(session.deadlines.contains { $0.kind == .v120DataPoll })
     }
 
     // MARK: - Restart

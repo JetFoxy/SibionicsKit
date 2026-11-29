@@ -316,6 +316,8 @@ public final class SibionicsConnectionSession {
             return beginAuthentication(address: address)
         case .dataRequest:
             return requestChinesePage()
+        case .v120DataPoll:
+            return requestV120Page()
         case .reconnect:
             return []
         case .noStream, .restoreHistory:
@@ -647,6 +649,7 @@ public final class SibionicsConnectionSession {
             arm(.dataRequest, after: SibionicsSessionTiming.chinesePollInterval)
         case .v120:
             protocolMode = .v120
+            armV120Poll()
         }
 
         clear(.noStream)
@@ -667,6 +670,25 @@ public final class SibionicsConnectionSession {
             ? SibionicsSessionTiming.chinesePollInterval
             : SibionicsSessionTiming.chineseDataWindow
         return publishRequestChinesePage(address: address, wait: wait)
+    }
+
+    /// One poll at a time: `arm` replaces an armed kind, so the deadline itself
+    /// is the outstanding-request guard. Only the V120 sensor is polled here;
+    /// the Chinese path keeps its own `.dataRequest` cadence.
+    private func armV120Poll() {
+        guard protocolMode == .v120 else { return }
+        arm(.v120DataPoll, after: SibionicsSessionTiming.v120PollInterval)
+    }
+
+    /// The sensor serves one page per request and never pushes unprompted. The
+    /// poll asks for the next page and re-arms itself so a quiet stream keeps
+    /// producing minutes; a page also re-arms it, and duplicate indices are
+    /// dropped by the caller.
+    private func requestV120Page() -> [SibionicsSessionAction] {
+        guard status == .streaming, protocolMode == .v120 else { return [] }
+        armV120Poll()
+        let packet = SibionicsHandshake.dataRequest(lastIndex: lastIndex)
+        return [.write(SibionicsTransportCharacteristic.writeFF32, Data(packet))]
     }
 
     private func publishRequestChinesePage(
@@ -784,6 +806,9 @@ public final class SibionicsConnectionSession {
         }
         guard status != newStatus else { return nil }
         status = newStatus
+        if newStatus == .streaming {
+            armV120Poll()
+        }
         return .publishStatus(newStatus)
     }
 

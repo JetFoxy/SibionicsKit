@@ -137,6 +137,8 @@ public struct SibionicsSessionDeadline: Equatable, Sendable {
         case noStream
         /// A Chinese data request got no page, or the 60 s poll is due.
         case dataRequest
+        /// The V120 streaming poll is due; request the next page.
+        case v120DataPoll
         /// The reconnect backoff before the caller may connect again.
         case reconnect
         /// A history replay has stopped making progress without a live reading.
@@ -180,6 +182,10 @@ public enum SibionicsSessionTiming {
     public static let chineseDataWindow: TimeInterval = 30
     /// `CHINESE_POLL_INTERVAL_MS` (line 102, scheduled at line 3229).
     public static let chinesePollInterval: TimeInterval = 60
+    /// The V120 sensor serves one page per request and pushes nothing on its
+    /// own. A quiet stream is polled at the same one-minute cadence as the
+    /// Chinese path so the chart keeps receiving minutes.
+    public static let v120PollInterval: TimeInterval = 60
     /// `STREAMING_TIMEOUT_MS` (line 101) / `CURRENT_FRESH_MS` (line 103): a
     /// replay with no page and no live reading is over.
     public static let restoreHistoryWindow: TimeInterval = 180
