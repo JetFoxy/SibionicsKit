@@ -123,9 +123,10 @@ and fails when the committed `SibionicsKit.xcodeproj` or
 `SibionicsKit.xcworkspace` differs from what `project.yml` and the current source
 tree produce, so a file added without regenerating cannot pass unnoticed: run
 `Scripts/generate-project.sh` and commit the result. Outside a git checkout that
-last check is skipped with a warning. GitHub Actions installs XcodeGen with
-Homebrew, then runs this script and `cd SibionicsCore && swift test` on every push
-and pull request (`.github/workflows/ci.yml`).
+last check is skipped with a warning. The project is generated with XcodeGen 2.45; a different
+version may rewrite it, so regenerate and commit after upgrading. GitHub Actions installs XcodeGen
+with Homebrew, then runs this script and `cd SibionicsCore && swift test` on every push and pull
+request (`.github/workflows/ci.yml`).
 
 To build and test outside a Loop app, open `SibionicsKit.xcworkspace`. It references this
 project and a sibling LoopKit checkout; adjust the workspace if your LoopKit checkout lives
