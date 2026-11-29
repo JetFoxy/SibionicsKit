@@ -184,13 +184,17 @@ public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
 
     public let restoreIdentifier: String
 
-    /// Advertised name to compare while scanning, for a diagnostic notice only.
+    /// Decides whether a discovered or restored advertiser is this sensor.
     ///
-    /// Nil (the manager's choice) accepts the first sensor advertising FF30,
-    /// which is what a single-sensor app did before. A non-nil name never rejects
-    /// an advertiser: the persisted serial is a derived display window, not the
-    /// advertised name, so a mismatch is logged and the advertiser is accepted.
-    public let sensorName: String?
+    /// The arguments are the advertised local name and the advertised address,
+    /// both optional. CoreBluetooth exposes no MAC at scan time, so the address
+    /// is nil during discovery; the manager closes over the persisted address
+    /// and identity and delegates the decision to `SibionicsDiscovery.matches`.
+    ///
+    /// The FF30 service remains the only scan filter. Nil keeps the old
+    /// permissive behaviour for a transport built outside the manager: the first
+    /// FF30 advertiser is accepted.
+    public let matcher: ((String?, String?) -> Bool)?
 
     private let queue: DispatchQueue
     private var central: CBCentralManager!
@@ -225,12 +229,14 @@ public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
     ///     `restoreIdentifier(forSensor:)`. Restoration is only requested when
     ///     the host declares the `bluetooth-central` background mode, because
     ///     CoreBluetooth raises an exception otherwise.
-    ///   - sensorName: an advertised name kept for a diagnostic log line only.
-    ///     It never filters discovery; the FF30 service does, and a mismatch is
-    ///     logged and accepted.
-    public init(restoreIdentifier: String, sensorName: String? = nil) {
+    ///   - matcher: whether an advertised name/address is this sensor. See
+    ///     `matcher`. Nil accepts the first FF30 advertiser.
+    public init(
+        restoreIdentifier: String,
+        matcher: ((String?, String?) -> Bool)? = nil
+    ) {
         self.restoreIdentifier = restoreIdentifier
-        self.sensorName = sensorName
+        self.matcher = matcher
         self.queue = DispatchQueue(label: Self.queueLabel(for: restoreIdentifier))
         super.init()
 
@@ -591,21 +597,10 @@ public final class SibionicsCentralTransport: NSObject, SibionicsTransporting {
         return identifier
     }
 
-    private func matchesExpectedName(_ name: String?) -> Bool {
-        !Self.isNameMismatch(advertisedName: name, sensorName: sensorName)
-    }
-
-    /// Whether an advertiser's name differs from the configured one.
-    ///
-    /// This is diagnostic only. The sensor is identified by the FF30 service it
-    /// advertises; the persisted `identity.serial` a configured name may carry is
-    /// an eleven-character display window, not the advertised name, so a
-    /// rejection on this comparison left a real sensor undiscoverable.
-    static func isNameMismatch(advertisedName: String?, sensorName: String?) -> Bool {
-        guard let sensorName, let advertisedName else { return false }
-        let advertised = advertisedName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expected = sensorName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return advertised.uppercased() != expected.uppercased()
+    /// A matcher-less transport accepts every FF30 advertiser, as the kit did
+    /// before discovery compared anything.
+    private func accepts(_ name: String?, address: String? = nil) -> Bool {
+        matcher?(name, address) ?? true
     }
 }
 
@@ -650,13 +645,13 @@ extension SibionicsCentralTransport: CBCentralManagerDelegate {
             !peripherals.isEmpty
         else { return }
 
-        restoredPeripheral = peripherals.first { matchesExpectedName($0.name) }
+        restoredPeripheral = peripherals.first { accepts($0.name) }
             ?? peripherals.first
-        if sensorName != nil,
-           let restored = restoredPeripheral,
-           Self.isNameMismatch(advertisedName: restored.name, sensorName: sensorName) {
+        if let restored = restoredPeripheral, !accepts(restored.name) {
+            // The OS scoped this peripheral to the app, so it stays the restore
+            // target even when the advertised name is not one the matcher knows.
             SibionicsLogger.info(
-                "restored peripheral name differs from the configured name; accepting it on the FF30 service"
+                "restored peripheral name is not recognised by the discovery matcher; keeping the OS-scoped peripheral"
             )
         }
     }
@@ -669,13 +664,10 @@ extension SibionicsCentralTransport: CBCentralManagerDelegate {
     ) {
         guard central === self.central, isScanning else { return }
         let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
-        if Self.isNameMismatch(advertisedName: advertisedName ?? peripheral.name, sensorName: sensorName) {
-            // Advisory: the name is not the sensor's identity, only the FF30
-            // service is. Never log the name itself: it may carry the serial.
-            SibionicsLogger.info(
-                "advertiser name differs from the configured name; accepting it on the FF30 service"
-            )
-        }
+
+        // The FF30 service says "a sensor", not "this sensor". Keep scanning
+        // past another sensor nearby instead of connecting to it.
+        guard accepts(advertisedName ?? peripheral.name) else { return }
 
         stopScan()
         self.peripheral = peripheral

@@ -452,46 +452,47 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertTrue(unavailable.cgmManagerStatus.isInoperable)
     }
 
-    // MARK: - Fetch
+    // MARK: - Discovery
 
-    /// Discovery must not compare the advertised name with the persisted serial.
+    /// The transport must connect to the paired sensor, not the first nearby
+    /// device advertising FF30.
     ///
-    /// `SibionicsIdentityTests` pins an eleven-character display window for a
-    /// sixteen-character advertised name, so a name filter rejects the real sensor
-    /// and nothing ever connects. The FF30 service is the identity a sensor
-    /// advertises; a name is advisory only.
-    func testDiscoveryDoesNotRequireNameMatch() {
+    /// The matcher is built from the persisted identity and address. The paired
+    /// name and address are accepted; a foreign sensor advertising the same
+    /// service is rejected and the scan keeps looking.
+    func testDiscoveryMatcherSelectsThePairedSensor() throws {
+        let pairedAddress: [UInt8] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55]
         let state = SibionicsState(
-            identity: identity(),
+            identity: SibionicsIdentity(
+                serial: "TEST0000001",
+                batch: "B000",
+                shortCode: "TEST0000",
+                probeCode: nil,
+                variant: .sibionics2
+            ),
             protocolMode: .v120,
-            sensitivity: 1.44
+            sensitivity: 1.44,
+            address: pairedAddress
         )
         let configuration = SibionicsCGMManager.transportConfiguration(for: state)
-
-        XCTAssertNil(
-            configuration.sensorName,
-            "the derived display window must not become an advertised-name filter"
-        )
+        let matcher = try XCTUnwrap(configuration.matcher)
         XCTAssertTrue(
             configuration.restoreIdentifier.hasPrefix(
                 SibionicsCentralTransport.restoreIdentifierPrefix
             )
         )
 
-        // A mismatch, when a name is ever configured again, is diagnostic: it is
-        // reported so a support log can show it, and the advertiser is accepted.
-        XCTAssertTrue(SibionicsCentralTransport.isNameMismatch(
-            advertisedName: "4567890ABCDEFGH",
-            sensorName: "4567890ABCD"
-        ))
-        XCTAssertFalse(SibionicsCentralTransport.isNameMismatch(
-            advertisedName: "4567890abc",
-            sensorName: "4567890ABC"
-        ))
-        XCTAssertFalse(SibionicsCentralTransport.isNameMismatch(
-            advertisedName: nil,
-            sensorName: "4567890ABC"
-        ))
+        // The paired advertiser, by name and by address in any spelling.
+        XCTAssertTrue(matcher("TEST0000001", nil))
+        XCTAssertTrue(matcher("test0000001", nil))
+        XCTAssertTrue(matcher(nil, "02:11:22:33:44:55"))
+        XCTAssertTrue(matcher(nil, "021122334455"))
+
+        // A foreign sensor on the same FF30 service is not ours.
+        XCTAssertFalse(matcher("ZZZ999888", nil))
+        XCTAssertFalse(matcher("P666000999", nil))
+        XCTAssertFalse(matcher(nil, "02:11:22:33:44:56"))
+        XCTAssertFalse(matcher(nil, nil))
     }
 
     /// A sensor whose own clock lags the phone must not have every reading

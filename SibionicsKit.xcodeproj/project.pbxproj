@@ -29,6 +29,7 @@
 		55423CF5E7DB6DF7821DB115 /* SibionicsResetPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBF12DB6729B9BE3275AEA15 /* SibionicsResetPolicy.swift */; };
 		56DEAF82DFF0AB2BEE458B6C /* SibionicsSettingsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5FEACAC014322048551DEE7 /* SibionicsSettingsViewModelTests.swift */; };
 		597C77751FCA61351FA92C7C /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = D19C30BD3737527CA8E3B328 /* Localizable.strings */; };
+		59DC0B5A290E82C022596912 /* SibionicsDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F349EF105C097AD20F8761E9 /* SibionicsDiscovery.swift */; };
 		5B45038D1297EE31C1E1F5FC /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CAF843A08A4EBA60ABFA2323 /* Localizable.strings */; };
 		6254B41BE7787540F9E1F220 /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 72085026253405A8ED3FC4E0 /* LoopKit.framework */; };
 		631904473D384E979E1C665B /* SibionicsTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22ADB6F4A3DB3EC0B0C2C5E4 /* SibionicsTransport.swift */; };
@@ -197,6 +198,7 @@
 		E8B5F42838B84EE1A29E1B0C /* SibionicsCentralTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsCentralTransportTests.swift; sourceTree = "<group>"; };
 		F0CEEB281A5DB467258C2F54 /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
 		F2F61540081021FC0F284A3C /* SibionicsExactV115GCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsExactV115GCore.swift; sourceTree = "<group>"; };
+		F349EF105C097AD20F8761E9 /* SibionicsDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsDiscovery.swift; sourceTree = "<group>"; };
 		FBF12DB6729B9BE3275AEA15 /* SibionicsResetPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsResetPolicy.swift; sourceTree = "<group>"; };
 		FD8B68CBB47D84CB56A6B239 /* SibionicsQR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SibionicsQR.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -366,6 +368,7 @@
 		B3171F6EAC971235C7AFDBDC /* Setup */ = {
 			isa = PBXGroup;
 			children = (
+				F349EF105C097AD20F8761E9 /* SibionicsDiscovery.swift */,
 				1F06DFCFABA350C2BE22FF8F /* SibionicsIdentity.swift */,
 				1BF8E3EC968DB01B0F770578 /* SibionicsProbeSensitivity.swift */,
 				FD8B68CBB47D84CB56A6B239 /* SibionicsQR.swift */,
@@ -610,6 +613,7 @@
 				EC3D7FD636D45D5642A699E7 /* SibionicsConnectionSession.swift in Sources */,
 				4FE2065C9C8EF277BAFD7F62 /* SibionicsCrypto.swift in Sources */,
 				2301AF510357D6FE3DB701CF /* SibionicsDecoder.swift in Sources */,
+				59DC0B5A290E82C022596912 /* SibionicsDiscovery.swift in Sources */,
 				C2323DCD13EB7EC291D6EF2B /* SibionicsExactV115GClip.swift in Sources */,
 				8EA97A36A8EAEC72893F4C51 /* SibionicsExactV115GCore.swift in Sources */,
 				546464B09D8669DC4CCB6AD6 /* SibionicsExactV116A.swift in Sources */,

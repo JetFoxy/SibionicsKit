@@ -289,7 +289,7 @@ public final class SibionicsCGMManager: CGMManager {
         let configuration = Self.transportConfiguration(for: restoredState)
         let transport = transport ?? SibionicsCentralTransport(
             restoreIdentifier: configuration.restoreIdentifier,
-            sensorName: configuration.sensorName
+            matcher: configuration.matcher
         )
         self.transport = transport
 
@@ -360,21 +360,38 @@ public final class SibionicsCGMManager: CGMManager {
 
     /// How the manager builds its CoreBluetooth transport.
     ///
-    /// The advertised-name filter is deliberately `nil`. The persisted
-    /// `identity.serial` is an eleven-character display window derived from the
-    /// label, not the name the sensor advertises, so comparing discovery against
-    /// it rejects every advertiser. The FF30 service is the identity a sensor
-    /// advertises; the transport then accepts the first advertiser of that
-    /// service, which is what a single-sensor kit needs.
+    /// The matcher is built from the persisted identity and address so a scan
+    /// keeps looking past another sensor advertising FF30. There is no other
+    /// persisted sensor in a one-sensor manager, so `otherBoundNames` is empty.
+    /// CoreBluetooth hides the advertised MAC, so the transport passes nil for
+    /// the address and the decision rests on the advertised name; the persisted
+    /// address stays available for a platform or caller that does expose it.
     public static func transportConfiguration(
         for state: SibionicsState
-    ) -> (restoreIdentifier: String, sensorName: String?) {
-        (
+    ) -> (restoreIdentifier: String, matcher: ((String?, String?) -> Bool)?) {
+        let identity = state.identity
+        let knownAddress = addressString(state.address)
+        let matcher: (String?, String?) -> Bool = { advertisedName, address in
+            SibionicsDiscovery.matches(
+                advertisedName: advertisedName,
+                address: address,
+                identity: identity,
+                knownAddress: knownAddress,
+                otherBoundNames: []
+            )
+        }
+        return (
             restoreIdentifier: SibionicsCentralTransport.restoreIdentifier(
                 forSensor: state.identity.serial
             ),
-            sensorName: nil
+            matcher: matcher
         )
+    }
+
+    /// The persisted `AA:BB:CC:DD:EE:FF` form of a six-byte sensor address.
+    static func addressString(_ bytes: [UInt8]?) -> String? {
+        guard let bytes, bytes.count == 6 else { return nil }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
     /// Restore a manager from LoopKit's `rawState`. A state that cannot be
