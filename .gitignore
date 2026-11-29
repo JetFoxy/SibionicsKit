@@ -6,3 +6,4 @@ xcuserdata/
 *.xcuserstate
 __pycache__/
 *.pyc
+SibionicsKit.xcworkspace/xcshareddata/swiftpm/Package.resolved
