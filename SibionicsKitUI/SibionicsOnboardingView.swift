@@ -325,7 +325,7 @@ struct SibionicsOnboardingView: View {
                 identityRow(
                     SibionicsUILocalized.string(
                         "onboarding.review.serial",
-                        fallback: "Sensor"
+                        fallback: "Sensor serial"
                     ),
                     value: identity.serial
                 )

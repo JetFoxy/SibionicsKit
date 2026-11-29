@@ -132,7 +132,7 @@
 /* Onboarding: identity review */
 "onboarding.review.section" = "Sensor";
 "onboarding.review.model" = "Model";
-"onboarding.review.serial" = "Sensor";
+"onboarding.review.serial" = "Sensor serial";
 "onboarding.review.batch" = "Batch";
 "onboarding.review.shortCode" = "Short code";
 "onboarding.review.experimentalWarning" = "This model is experimental and has not been tested on real hardware. Confirm before pairing.";
