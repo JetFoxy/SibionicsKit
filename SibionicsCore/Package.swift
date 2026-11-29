@@ -8,7 +8,9 @@ let package = Package(
         .macOS(.v13),
     ],
     products: [
-        .library(name: "SibionicsCore", targets: ["SibionicsCore"]),
+        // Static so a host app that links SibionicsKit as a framework needs no
+        // additional package product embedded at runtime.
+        .library(name: "SibionicsCore", type: .static, targets: ["SibionicsCore"]),
     ],
     targets: [
         .target(
