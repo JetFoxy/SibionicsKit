@@ -57,6 +57,7 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
     private func makeManager(
         variant: SibionicsVariant = .eu,
         protocolMode: SibionicsProtocolMode = .v120,
+        sensitivity: Float = 1.27,
         autoResetDays: Int? = nil,
         sessionStart: Date? = nil,
         sessionStartVerified: Bool = false,
@@ -68,7 +69,7 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
         var state = SibionicsState(
             identity: identity(variant: variant),
             protocolMode: protocolMode,
-            sensitivity: 1.27,
+            sensitivity: sensitivity,
             address: address,
             sessionStart: sessionStart,
             sessionStartVerified: sessionStartVerified,
@@ -363,6 +364,50 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
 
         await viewModel.performDelete()
         XCTAssertEqual(transport.stopCount, 1, "delete is not repeated")
+    }
+
+    // MARK: - Sensitivity
+
+    func testSensitivityEditorBoundsAndSource() throws {
+        let derived = SibionicsSensitivity.sensitivityFor(
+            shortCode: "ABCD9021",
+            variant: .eu
+        )
+        let manager = makeManager(variant: .eu, sensitivity: derived)
+        let viewModel = makeViewModel(manager)
+
+        let editor = try XCTUnwrap(viewModel.sensitivityEditor)
+        XCTAssertEqual(editor.currentValue, derived)
+        XCTAssertEqual(editor.minimum, 0.80)
+        XCTAssertEqual(editor.maximum, 2.50)
+        XCTAssertEqual(editor.step, 0.01)
+        XCTAssertEqual(editor.source, .variantDefault)
+        XCTAssertEqual(editor.sourceText, "Model default — no sensor code was read")
+        XCTAssertEqual(
+            row("settings.sensitivity.value", in: viewModel.sensitivityRows)?.value,
+            .text("1.580")
+        )
+
+        // The editor cannot hold a value the manager would reject.
+        viewModel.setSensitivityDraft(0.10)
+        XCTAssertEqual(viewModel.sensitivityDraft, 0.80)
+        viewModel.setSensitivityDraft(9.00)
+        XCTAssertEqual(viewModel.sensitivityDraft, 2.50)
+        viewModel.setSensitivityDraft(1.50)
+        XCTAssertEqual(viewModel.sensitivityDraft, 1.50, accuracy: 1e-4)
+
+        viewModel.applySensitivityDraft()
+        XCTAssertEqual(manager.currentState.sensitivity, 1.50, accuracy: 1e-4)
+        XCTAssertEqual(manager.currentState.sensitivitySource, .manual)
+
+        let updated = try XCTUnwrap(viewModel.sensitivityEditor)
+        XCTAssertEqual(updated.currentValue, 1.50, accuracy: 1e-4)
+        XCTAssertEqual(updated.source, .manual)
+        XCTAssertEqual(updated.sourceText, "Set manually")
+        XCTAssertEqual(
+            row("settings.sensitivity.value", in: viewModel.sensitivityRows)?.value,
+            .text("1.500")
+        )
     }
 
     // MARK: - Identity hygiene and the UI bundle

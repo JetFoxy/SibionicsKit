@@ -1770,6 +1770,117 @@ public final class SibionicsCGMManager: CGMManager {
         )
     }
 
+    // MARK: - Sensitivity
+
+    /// The outcome of ``setSensitivity(_:)``. A typed result keeps the settings
+    /// screen from having to compare English strings or guess why nothing was
+    /// written.
+    public enum SibionicsSensitivityUpdateResult: Equatable {
+        /// The value was persisted and the pipeline rebuilt from
+        /// `rebuiltSamples` journal records before the next live value.
+        case updated(rebuiltSamples: Int)
+        /// The state already carried this value; nothing was written.
+        case unchanged
+        /// Outside `SibionicsSensitivity.minSensitivity...maxSensitivity`.
+        case unsupported
+        /// A history replay owns the pipeline; retry when it finishes.
+        case replayInProgress
+    }
+
+    /// Replace the sensor's sensitivity and rebuild the pipeline from the
+    /// journal at the new value.
+    ///
+    /// The vendor core bakes sensitivity into its state and the persisted
+    /// snapshot is bound to the value it was taken at, so simply storing the new
+    /// number would discard the snapshot and make a cold core publish a warm-up
+    /// of wrong values. Instead the stored samples are fed, in ascending
+    /// contiguous order, through a fresh ``SibionicsStockPipeline`` at the new
+    /// sensitivity (the same replay the launch gap uses), the snapshot is
+    /// persisted and live publication continues from the next index. Samples
+    /// already published are not rewritten or delivered again.
+    ///
+    /// A journal that starts mid-series cannot be replayed from its beginning:
+    /// that case pages the sensor from its first minute as the launch path does.
+    /// A hole after the beginning rebuilds from the first contiguous run and
+    /// logs it; the next live page asks the sensor for the missing minutes.
+    ///
+    /// - Parameter value: the new sensitivity, in the vendor's supported range.
+    /// - Returns: what happened. Only `.updated` writes; every other result
+    ///   leaves the state untouched.
+    @discardableResult
+    public func setSensitivity(_ value: Float) -> SibionicsSensitivityUpdateResult {
+        guard SibionicsSensitivity.isSupported(value) else { return .unsupported }
+
+        lock.lock()
+        guard historyReplay == nil else {
+            lock.unlock()
+            return .replayInProgress
+        }
+        guard state.sensitivity != value else {
+            lock.unlock()
+            return .unchanged
+        }
+
+        let identifier = SibionicsLogger.identifier(state.identity.serial)
+        // Persist the value before rebuilding: every read below works at it.
+        mutate { state in
+            state.sensitivity = value
+            state.sensitivitySource = .manual
+            state.pipeline = nil
+        }
+        let rebuilt = rebuildPipelineFromJournal(reason: "sensitivity change")
+        lock.unlock()
+
+        SibionicsLogger.info(
+            "sensitivity set to \(String(format: "%.3f", value))"
+                + " (\(rebuilt) journal record(s) replayed) for \(identifier)"
+        )
+        notifyStatus()
+        return .updated(rebuiltSamples: rebuilt)
+    }
+
+    /// Re-feed the journal through a fresh pipeline at the state's current
+    /// sensitivity. The caller holds the lock.
+    ///
+    /// - Returns: the number of journal records fed.
+    private func rebuildPipelineFromJournal(reason: String) -> Int {
+        pipeline = SibionicsStockPipeline(
+            sensorID: state.identity.serial,
+            variant: state.variant,
+            sensitivity: state.sensitivity
+        )
+        pipelineFrontier = nil
+        recentReadings.removeAll()
+        lastReplayError = nil
+
+        var replay = SibionicsHistoryReplay(journal: journal, pipeline: pipeline)
+        let fed = replay.ingest([])
+        let contiguous = replay.isContiguous
+        if let last = replay.lastReplayedIndex {
+            pipelineFrontier = last
+        }
+
+        let samples = journal.samples
+        if fed.isEmpty, let first = samples.first?.index, first > 1 {
+            // No contiguous beginning: the core cannot recover from a
+            // mid-series start, so ask the sensor for its first minute exactly
+            // as a launch gap does.
+            SibionicsLogger.warning(
+                "\(reason): the journal has no beginning; replaying from the sensor"
+            )
+            beginHistoryReplay(clearJournal: false, reason: reason)
+            requestNextReplayPage()
+            return 0
+        }
+        if !samples.isEmpty, !contiguous {
+            SibionicsLogger.warning(
+                "\(reason): the journal has a hole; rebuilt from its first contiguous run"
+            )
+        }
+        persistReplayProgress()
+        return fed.count
+    }
+
     // MARK: - Reset settings and reminder
 
     /// Whether the automatic maintenance reset is on for this sensor. Only a

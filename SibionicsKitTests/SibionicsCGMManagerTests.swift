@@ -691,6 +691,138 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertNotEqual(coldValues, sourceValues)
     }
 
+    // MARK: - Sensitivity
+
+    func testSetSensitivityPersists() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(clock: clock, start: start, startVerified: true)
+        driveToStreaming(transport)
+
+        let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: firstMinute, entries: entries(count: 10))
+        ))
+        XCTAssertFalse(fetch(manager).isEmpty)
+
+        XCTAssertEqual(manager.setSensitivity(1.90), .updated(rebuiltSamples: 10))
+
+        let state = manager.currentState
+        XCTAssertEqual(state.sensitivity, 1.90)
+        XCTAssertEqual(state.sensitivitySource, .manual)
+
+        // A relaunch reads the value and its provenance back from rawState.
+        let decoded = try XCTUnwrap(SibionicsStateDecoder.decode(manager.rawState))
+        XCTAssertEqual(decoded.sensitivity, 1.90)
+        XCTAssertEqual(decoded.sensitivitySource, .manual)
+    }
+
+    func testOutOfRangeSensitivityIsRejected() {
+        let clock = Clock()
+        let (manager, _) = makeManager(clock: clock)
+        let original = manager.currentState.sensitivity
+
+        for rejected: Float in [0.79, 2.51, 0, -1, .nan, .infinity] {
+            XCTAssertEqual(
+                manager.setSensitivity(rejected),
+                .unsupported,
+                "\(rejected) is outside the supported range"
+            )
+        }
+        XCTAssertEqual(manager.currentState.sensitivity, original)
+
+        // The bounds themselves are supported.
+        XCTAssertEqual(manager.setSensitivity(0.80), .updated(rebuiltSamples: 0))
+        XCTAssertEqual(manager.setSensitivity(2.50), .updated(rebuiltSamples: 0))
+    }
+
+    func testSensitivityChangeRebuildsThePipelineFromTheJournal() throws {
+        let clock = Clock()
+        let now = clock.date
+        let start = now.addingTimeInterval(-3 * 60 * 60)
+        let (manager, transport) = makeManager(clock: clock, start: start, startVerified: true)
+        driveToStreaming(transport)
+
+        let firstMinute = UInt32(now.timeIntervalSince1970) - 9 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 1, baseEventTime: firstMinute, entries: entries(count: 10))
+        ))
+        let before = fetch(manager)
+        XCTAssertFalse(before.isEmpty)
+
+        XCTAssertEqual(manager.setSensitivity(2.00), .updated(rebuiltSamples: 10))
+        XCTAssertFalse(
+            manager.isReplayingHistory,
+            "a journal rebuild is not a sensor history transfer"
+        )
+
+        let continuationBase = firstMinute + 10 * 60
+        transport.emit(.notification(
+            notifyTag,
+            v120DataFrame(baseIndex: 11, baseEventTime: continuationBase, entries: entries(count: 5))
+        ))
+        let after = fetch(manager)
+        XCTAssertEqual(after.count, 5)
+
+        // A cold replay at the new sensitivity is the reference: the rebuilt
+        // pipeline must continue exactly where it would have been.
+        let cold = coldValues(through: 15, first: start, sensitivity: 2.00)
+        for (offset, sample) in after.enumerated() {
+            let index = 11 + offset
+            XCTAssertEqual(
+                sample.quantity.doubleValue(for: .milligramsPerDeciliter),
+                Double(try XCTUnwrap(cold[index], "cold value at index \(index)")),
+                accuracy: 1e-3,
+                "published value at index \(index)"
+            )
+        }
+        // The values are the new sensitivity's, not the old pipeline's.
+        XCTAssertNotEqual(
+            after.map { $0.quantity.doubleValue(for: .milligramsPerDeciliter) },
+            before.map { $0.quantity.doubleValue(for: .milligramsPerDeciliter) },
+            "the change must reach publication"
+        )
+
+        // The published series has no hole across the change: one minute per
+        // sample, from the first page into the continuation.
+        let series = before + after
+        for pair in zip(series, series.dropFirst()) {
+            XCTAssertEqual(pair.1.date.timeIntervalSince(pair.0.date), 60, accuracy: 0.001)
+        }
+    }
+
+    /// The values a fresh pipeline at `sensitivity` produces for the constant
+    /// page values the fake transport emits, from index 1 through `lastIndex`.
+    private func coldValues(
+        through lastIndex: Int,
+        first: Date,
+        sensitivity: Float
+    ) -> [Int: Float] {
+        let pipeline = SibionicsStockPipeline(
+            sensorID: identity().serial,
+            variant: .eu,
+            sensitivity: sensitivity
+        )
+        var values: [Int: Float] = [:]
+        for index in 1...lastIndex {
+            let reading = SibionicsReading(
+                index: index,
+                rawMmol: 5.6,
+                temperatureC: 24.8,
+                impedance: 1200,
+                eventTime: first.addingTimeInterval(TimeInterval(index - 1) * 60),
+                isCadence: index % 5 == 0
+            )
+            if let value = pipeline.process(reading) {
+                values[index] = value
+            }
+        }
+        return values
+    }
+
     // MARK: - Calibration
 
     func testManualCalibrationIsUnsupported() {

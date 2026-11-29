@@ -297,6 +297,37 @@ final class SibionicsStockPipelineTests: XCTestCase {
         }
     }
 
+    // MARK: - Sensitivity
+
+    func testDifferentSensitivitiesProduceDifferentValuesFromTheSameInput() {
+        let low = SibionicsStockPipeline(
+            sensorID: "sensitivity-low",
+            variant: .eu,
+            sensitivity: 1.00
+        )
+        let high = SibionicsStockPipeline(
+            sensorID: "sensitivity-high",
+            variant: .eu,
+            sensitivity: 2.00
+        )
+
+        var lowOutputs: [Float] = []
+        var highOutputs: [Float] = []
+        for row in Self.v116aStartupTrace {
+            let reading = reading(index: row.index, raw: row.raw, temp: row.temp)
+            if let value = low.process(reading) { lowOutputs.append(value) }
+            if let value = high.process(reading) { highOutputs.append(value) }
+        }
+
+        XCTAssertFalse(lowOutputs.isEmpty)
+        XCTAssertEqual(lowOutputs.count, highOutputs.count)
+        XCTAssertNotEqual(
+            lowOutputs,
+            highOutputs,
+            "the same input sequence must not convert identically at two sensitivities"
+        )
+    }
+
     // MARK: - Invalid input
 
     func testNaNInputYieldsNil() {

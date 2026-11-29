@@ -13,11 +13,13 @@ struct SibionicsSettingsView: View {
 
     @State private var showsResetConfirmation = false
     @State private var showsDeleteConfirmation = false
+    @State private var showsSensitivityConfirmation = false
 
     var body: some View {
         List {
             sensorSection
             statusSection
+            sensitivitySection
             historySection
             resetSection
             diagnosticsSection
@@ -90,6 +92,23 @@ struct SibionicsSettingsView: View {
         } message: {
             Text(deleteExplanation)
         }
+        .confirmationDialog(
+            sensitivityTitle,
+            isPresented: $showsSensitivityConfirmation,
+            titleVisibility: .visible
+        ) {
+            if let editor = viewModel.sensitivityEditor {
+                Button(editor.applyTitle) {
+                    viewModel.applySensitivityDraft()
+                }
+            }
+            Button(
+                SibionicsUILocalized.string("onboarding.cancel", fallback: "Cancel"),
+                role: .cancel
+            ) {}
+        } message: {
+            Text(sensitivityExplanation)
+        }
         .task {
             // Replay progress is not a status change; keep the history rows
             // fresh while the screen is visible. A deleted sensor has nothing
@@ -117,6 +136,88 @@ struct SibionicsSettingsView: View {
                 valueRow(row)
             }
         }
+    }
+
+    @ViewBuilder
+    private var sensitivitySection: some View {
+        if let editor = viewModel.sensitivityEditor {
+            Section {
+                ForEach(viewModel.sensitivityRows) { row in
+                    valueRow(row)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(SibionicsUILocalized.string(
+                        "settings.sensitivity.draft",
+                        fallback: "New value"
+                    ))
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(viewModel.sensitivityDraftText)
+                        .monospacedDigit()
+                }
+                Slider(
+                    value: sensitivityBinding,
+                    in: editor.minimum...editor.maximum,
+                    step: editor.step
+                ) {
+                    Text(SibionicsUILocalized.string(
+                        "settings.sensitivity.editor",
+                        fallback: "Sensitivity"
+                    ))
+                } minimumValueLabel: {
+                    Text(String(format: "%.2f", editor.minimum))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } maximumValueLabel: {
+                    Text(String(format: "%.2f", editor.maximum))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Button {
+                    showsSensitivityConfirmation = true
+                } label: {
+                    Label(editor.changeTitle, systemImage: "slider.horizontal.3")
+                }
+                if let message = viewModel.sensitivityMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            } header: {
+                Text(SibionicsUILocalized.string(
+                    "settings.section.sensitivity",
+                    fallback: "Sensitivity"
+                ))
+            } footer: {
+                Text(SibionicsUILocalized.string(
+                    "settings.sensitivity.footer",
+                    fallback: "Sensitivity scales every glucose value. The value read from the sensor label is the accurate one; change it only when you know the sensor's real sensitivity. A change replays the stored history through the conversion pipeline before readings continue."
+                ))
+            }
+        }
+    }
+
+    private var sensitivityBinding: Binding<Float> {
+        Binding(
+            get: { viewModel.sensitivityDraft },
+            set: { viewModel.setSensitivityDraft($0) }
+        )
+    }
+
+    private var sensitivityTitle: String {
+        viewModel.sensitivityEditor?.confirmationTitle
+            ?? SibionicsUILocalized.string(
+                "settings.sensitivity.confirmationTitle",
+                fallback: "Change sensitivity?"
+            )
+    }
+
+    private var sensitivityExplanation: String {
+        viewModel.sensitivityEditor?.confirmationMessage
+            ?? SibionicsUILocalized.string(
+                "settings.sensitivity.confirmationMessage",
+                fallback: "Readings are recalculated from the sensor history stored on this phone using the new value. Change it only when you know the sensor's real sensitivity: a wrong value makes every reading wrong."
+            )
     }
 
     @ViewBuilder

@@ -1,5 +1,22 @@
 import Foundation
 
+/// Where a sensor's sensitivity came from. The settings screen shows it next to
+/// the value so a user can tell a decoded label from a model default and from a
+/// value they entered themselves.
+///
+/// The spelling is persisted with ``SibionicsState``; it is part of the state
+/// encoding and must not be renamed without a migration.
+public enum SibionicsSensitivitySource: String, Codable, Equatable, Sendable {
+    /// The four-digit token in the QR label's short code.
+    case shortCode
+    /// The separate probe code a SiBionics 2 label carries.
+    case probeCode
+    /// Neither code was available, so the value is the model's own fallback.
+    case variantDefault
+    /// The user overrode the value on the settings screen.
+    case manual
+}
+
 /// Short-code and sensitivity rules, ported from `SibionicsSensitivity` in
 /// `SibionicsProtocol.kt`.
 public enum SibionicsSensitivity {
@@ -55,6 +72,42 @@ public enum SibionicsSensitivity {
     /// pretending a reading from an arbitrary name was decoded.
     public static func decodes(_ shortCode: String?) -> Bool {
         tryDecode(shortCode) != nil
+    }
+
+    /// The provenance ``sensitivityFor`` would report for the same inputs.
+    ///
+    /// The probe code wins for SiBionics 2, then the short code, and anything
+    /// else is the model default - including a variant fallback token, because
+    /// that is not this sensor's own label.
+    public static func source(
+        shortCode: String?,
+        variant: SibionicsVariant,
+        probeCode: String? = nil
+    ) -> SibionicsSensitivitySource {
+        if variant == .sibionics2, SibionicsProbeSensitivity.decode(probeCode) != nil {
+            return .probeCode
+        }
+        if tryDecode(shortCode) != nil { return .shortCode }
+        return .variantDefault
+    }
+
+    /// The provenance of an already resolved value: the derived source when the
+    /// value is the one the identity produces, ``SibionicsSensitivitySource/manual``
+    /// otherwise (a value the user set, or a persisted one that disagrees with
+    /// its label).
+    public static func source(
+        for value: Float,
+        shortCode: String?,
+        variant: SibionicsVariant,
+        probeCode: String? = nil
+    ) -> SibionicsSensitivitySource {
+        let derived = sensitivityFor(
+            shortCode: shortCode,
+            variant: variant,
+            probeCode: probeCode
+        )
+        guard value == derived else { return .manual }
+        return source(shortCode: shortCode, variant: variant, probeCode: probeCode)
     }
 
     static func tryDecode(_ shortCode: String?) -> Float? {

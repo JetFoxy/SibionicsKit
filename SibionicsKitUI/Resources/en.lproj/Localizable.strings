@@ -55,6 +55,24 @@
 "settings.history.restore" = "Restore history";
 "settings.history.footer" = "Stored history is replayed without publishing readings. You can close this screen; the restore continues.";
 
+/* Settings: sensitivity */
+"settings.section.sensitivity" = "Sensitivity";
+"settings.sensitivity.value" = "Sensitivity";
+"settings.sensitivity.draft" = "New value";
+"settings.sensitivity.editor" = "Sensitivity";
+"settings.sensitivity.change" = "Change sensitivity";
+"settings.sensitivity.confirmationTitle" = "Change sensitivity?";
+"settings.sensitivity.confirmationMessage" = "Readings are recalculated from the sensor history stored on this phone using the new value. Change it only when you know the sensor's real sensitivity: a wrong value makes every reading wrong.";
+"settings.sensitivity.apply" = "Change sensitivity";
+"settings.sensitivity.unchanged" = "That is already the current sensitivity.";
+"settings.sensitivity.unsupported" = "Sensitivity must be between 0.80 and 2.50.";
+"settings.sensitivity.replayInProgress" = "Wait for the history restore to finish before changing sensitivity.";
+"settings.sensitivity.source.shortCode" = "From the sensor's short code";
+"settings.sensitivity.source.probeCode" = "From the probe code";
+"settings.sensitivity.source.variantDefault" = "Model default — no sensor code was read";
+"settings.sensitivity.source.manual" = "Set manually";
+"settings.sensitivity.footer" = "Sensitivity scales every glucose value. The value read from the sensor label is the accurate one; change it only when you know the sensor's real sensitivity. A change replays the stored history through the conversion pipeline before readings continue.";
+
 /* Settings: SIBIONICS2 maintenance reset */
 "settings.section.reset" = "Maintenance reset";
 "settings.reset.automatic" = "Automatic maintenance reset";
@@ -156,8 +174,8 @@
 "onboarding.review.experimentalWarning" = "This model is experimental and has not been tested on real hardware. Confirm before pairing.";
 "onboarding.review.pair" = "Pair sensor";
 "onboarding.review.warnings" = "Before you pair";
-"onboarding.review.sensitivityFallback" = "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this.";
-"onboarding.review.probeCodeMissing" = "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this.";
+"onboarding.review.sensitivityFallback" = "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this, and you can set it yourself later in Settings → Sensitivity.";
+"onboarding.review.probeCodeMissing" = "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this, and you can set it yourself later in Settings → Sensitivity.";
 "onboarding.review.warmup" = "Warm-up takes about %ld hours. Readings are not available until it ends.";
 
 /* Onboarding: post-pair status */

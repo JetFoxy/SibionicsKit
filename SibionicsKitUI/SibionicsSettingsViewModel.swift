@@ -157,6 +157,12 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     /// What the BLE-only path could not learn from the label. Shown on review so
     /// a fallback sensitivity is never silent.
     @Published public private(set) var pairingWarnings: [String] = []
+    /// The sensitivity editor's working value. Changing it recalculates nothing
+    /// until the user confirms the change.
+    @Published public private(set) var sensitivityDraft: Float
+    /// Why a sensitivity change did not go through, or that it was already the
+    /// current value. Nil after a successful change.
+    @Published public private(set) var sensitivityMessage: String?
 
     public let store: SibionicsOnboardingStore
     private let now: () -> Date
@@ -194,6 +200,7 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         self.isExperimentalConfirmed = variant.isHardwareVerified
         self.step = manager == nil ? .chooseVariant : .progress
         self.manager = manager
+        self.sensitivityDraft = manager?.currentState.sensitivity ?? Self.defaultSensitivity
 
         if manager != nil {
             observeManager()
@@ -410,14 +417,14 @@ public final class SibionicsSettingsViewModel: ObservableObject {
         if !SibionicsSensitivity.decodes(identity.shortCode) {
             warnings.append(SibionicsUILocalized.string(
                 "onboarding.review.sensitivityFallback",
-                fallback: "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this."
+                fallback: "No short code for this sensor could be read, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this, and you can set it yourself later in Settings → Sensitivity."
             ))
         }
 
         if identity.variant == .sibionics2, identity.probeCode == nil {
             warnings.append(SibionicsUILocalized.string(
                 "onboarding.review.probeCodeMissing",
-                fallback: "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this."
+                fallback: "This SiBionics 2 sensor was paired without its probe code, so its sensitivity is the model default and accuracy may be lower. Scanning the label fixes this, and you can set it yourself later in Settings → Sensitivity."
             ))
         }
 
@@ -653,6 +660,14 @@ public extension SibionicsSettingsViewModel {
     /// Diagnostics export keeps the last 200 lines (R69).
     static let diagnosticsLineLimit = 200
 
+    /// The vendor default, used only to seed the editor before a sensor is
+    /// loaded. A paired sensor always supplies its own persisted value.
+    static let defaultSensitivity: Float = 1.27
+
+    /// The editor's granularity: the vendor's supported range is 0.80...2.50 and
+    /// the label's codes resolve to two decimals.
+    static let sensitivityStep: Float = 0.01
+
     /// The always-available destructive action at the bottom of the screen.
     /// The host app offers no delete button of its own for a plugin CGM, so
     /// this screen is where the user removes the sensor.
@@ -819,6 +834,146 @@ public extension SibionicsSettingsViewModel {
         guard let manager, canRestoreHistory else { return }
         manager.startUpgradeReplay()
         refresh()
+    }
+
+    // MARK: Sensitivity
+
+    /// The sensitivity editor's constants and copy. The bounds and step are the
+    /// kit's, not the view's: a control cannot offer a value the manager rejects.
+    struct SensitivityEditor: Equatable {
+        public let currentValue: Float
+        public let source: SibionicsSensitivitySource
+        public let sourceText: String
+        public let minimum: Float
+        public let maximum: Float
+        public let step: Float
+        public let changeTitle: String
+        public let confirmationTitle: String
+        public let confirmationMessage: String
+        public let applyTitle: String
+
+        /// The value a control may hand to the manager: clamped into the vendor's
+        /// supported range. The 0.01 granularity is the control's step, so an
+        /// untouched editor value is applied exactly, not re-snapped.
+        public func clamped(_ value: Float) -> Float {
+            guard value.isFinite else { return currentValue }
+            return min(max(value, minimum), maximum)
+        }
+
+        /// Three decimals, the precision the settings row shows.
+        public static func formatted(_ value: Float) -> String {
+            String(format: "%.3f", value)
+        }
+    }
+
+    var sensitivityRows: [SettingsRow] {
+        guard let manager else { return [] }
+        let state = manager.currentState
+        return [SettingsRow(
+            id: "settings.sensitivity.value",
+            title: SibionicsUILocalized.string(
+                "settings.sensitivity.value",
+                fallback: "Sensitivity"
+            ),
+            value: .text(SensitivityEditor.formatted(state.sensitivity)),
+            footnote: Self.sensitivitySourceText(state.sensitivitySource)
+        )]
+    }
+
+    var sensitivityEditor: SensitivityEditor? {
+        guard let manager else { return nil }
+        let state = manager.currentState
+        return SensitivityEditor(
+            currentValue: state.sensitivity,
+            source: state.sensitivitySource,
+            sourceText: Self.sensitivitySourceText(state.sensitivitySource),
+            minimum: SibionicsSensitivity.minSensitivity,
+            maximum: SibionicsSensitivity.maxSensitivity,
+            step: Self.sensitivityStep,
+            changeTitle: SibionicsUILocalized.string(
+                "settings.sensitivity.change",
+                fallback: "Change sensitivity"
+            ),
+            confirmationTitle: SibionicsUILocalized.string(
+                "settings.sensitivity.confirmationTitle",
+                fallback: "Change sensitivity?"
+            ),
+            confirmationMessage: SibionicsUILocalized.string(
+                "settings.sensitivity.confirmationMessage",
+                fallback: "Readings are recalculated from the sensor history stored on this phone using the new value. Change it only when you know the sensor's real sensitivity: a wrong value makes every reading wrong."
+            ),
+            applyTitle: SibionicsUILocalized.string(
+                "settings.sensitivity.apply",
+                fallback: "Change sensitivity"
+            )
+        )
+    }
+
+    /// Three-decimal text for the editor's working value.
+    var sensitivityDraftText: String {
+        SensitivityEditor.formatted(sensitivityDraft)
+    }
+
+    /// Clamp the working value into the supported range. The editor never holds
+    /// a value the manager would reject.
+    func setSensitivityDraft(_ value: Float) {
+        guard let editor = sensitivityEditor else { return }
+        sensitivityDraft = editor.clamped(value)
+        sensitivityMessage = nil
+    }
+
+    /// Apply the editor's value through the manager. Nothing is written until
+    /// the caller has shown the confirmation.
+    func applySensitivityDraft() {
+        sensitivityMessage = nil
+        guard let manager, let editor = sensitivityEditor else { return }
+        switch manager.setSensitivity(editor.clamped(sensitivityDraft)) {
+        case .updated:
+            sensitivityDraft = manager.currentState.sensitivity
+        case .unchanged:
+            sensitivityMessage = SibionicsUILocalized.string(
+                "settings.sensitivity.unchanged",
+                fallback: "That is already the current sensitivity."
+            )
+        case .unsupported:
+            sensitivityMessage = SibionicsUILocalized.string(
+                "settings.sensitivity.unsupported",
+                fallback: "Sensitivity must be between 0.80 and 2.50."
+            )
+        case .replayInProgress:
+            sensitivityMessage = SibionicsUILocalized.string(
+                "settings.sensitivity.replayInProgress",
+                fallback: "Wait for the history restore to finish before changing sensitivity."
+            )
+        }
+        refresh()
+    }
+
+    private static func sensitivitySourceText(
+        _ source: SibionicsSensitivitySource
+    ) -> String {
+        switch source {
+        case .shortCode:
+            return SibionicsUILocalized.string(
+                "settings.sensitivity.source.shortCode",
+                fallback: "From the sensor's short code"
+            )
+        case .probeCode:
+            return SibionicsUILocalized.string(
+                "settings.sensitivity.source.probeCode",
+                fallback: "From the probe code"
+            )
+        case .variantDefault:
+            return SibionicsUILocalized.string(
+                "settings.sensitivity.source.variantDefault",
+                fallback: "Model default — no sensor code was read"
+            )
+        case .manual:
+            return SibionicsUILocalized.string(
+                "settings.sensitivity.source.manual",
+                fallback: "Set manually"
+            )
+        }
     }
 
     // MARK: Reset

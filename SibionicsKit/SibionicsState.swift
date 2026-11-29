@@ -27,7 +27,9 @@ public struct SibionicsState: Codable, Equatable {
     /// that build is an unreleased prerelease and the reset is irreversible, such
     /// a value decodes as disabled and the user can turn it back on. Version 3
     /// adds ``liveWatermarkIndex``, which is optional, so a version-2 state
-    /// decodes with no watermark and falls back to the old freshness rule. Every
+    /// decodes with no watermark and falls back to the old freshness rule.
+    /// ``sensitivitySource`` was added without a bump for the same reason: it is
+    /// optional in the decoder and derived from the identity when absent. Every
     /// field added after the first release is optional in the decoder and
     /// defaults here, so a versionless state still decodes. A version this build
     /// does not know is rejected as a whole instead of being decoded into a shape
@@ -39,6 +41,12 @@ public struct SibionicsState: Codable, Equatable {
     public var variant: SibionicsVariant
     public var protocolMode: SibionicsProtocolMode
     public var sensitivity: Float
+    /// Where ``sensitivity`` came from: the label's short code, a SiBionics 2
+    /// probe code, the model default, or the user's own choice on the settings
+    /// screen. Optional in the encoding so a state written before this field
+    /// existed still decodes; it is then derived from the identity and the
+    /// stored value.
+    public var sensitivitySource: SibionicsSensitivitySource
     public var address: [UInt8]?
     public var sessionStart: Date?
     /// Whether `sessionStart` came from the sensor rather than a `Date()`
@@ -100,11 +108,14 @@ public struct SibionicsState: Codable, Equatable {
     ///     sensitivity, because the snapshot bytes are only meaningful at the
     ///     value they were produced with. The `sensitivity` argument is used
     ///     when there is no snapshot.
+    ///   - sensitivitySource: defaults to the provenance the identity implies;
+    ///     a value that does not match its label is recorded as manual.
     public init(
         identity: SibionicsIdentity,
         variant: SibionicsVariant? = nil,
         protocolMode: SibionicsProtocolMode = .unknown,
         sensitivity: Float,
+        sensitivitySource: SibionicsSensitivitySource? = nil,
         address: [UInt8]? = nil,
         sessionStart: Date? = nil,
         sessionStartVerified: Bool = false,
@@ -126,7 +137,14 @@ public struct SibionicsState: Codable, Equatable {
         self.identity = identity
         self.variant = resolvedVariant
         self.protocolMode = protocolMode
-        self.sensitivity = pipeline?.sensitivity ?? sensitivity
+        let resolvedSensitivity = pipeline?.sensitivity ?? sensitivity
+        self.sensitivity = resolvedSensitivity
+        self.sensitivitySource = sensitivitySource ?? SibionicsSensitivity.source(
+            for: resolvedSensitivity,
+            shortCode: identity.shortCode,
+            variant: resolvedVariant,
+            probeCode: identity.probeCode
+        )
         self.address = address
         self.sessionStart = sessionStart
         self.sessionStartVerified = sessionStartVerified
@@ -159,6 +177,7 @@ public struct SibionicsState: Codable, Equatable {
         case variant
         case protocolMode
         case sensitivity
+        case sensitivitySource
         case address
         case sessionStart
         case sessionStartVerified
@@ -233,6 +252,15 @@ public struct SibionicsState: Codable, Equatable {
                 variant: variant,
                 probeCode: identity.probeCode
             )
+        self.sensitivitySource = try container.decodeIfPresent(
+            SibionicsSensitivitySource.self,
+            forKey: .sensitivitySource
+        ) ?? SibionicsSensitivity.source(
+            for: self.sensitivity,
+            shortCode: identity.shortCode,
+            variant: variant,
+            probeCode: identity.probeCode
+        )
         self.address = try container.decodeIfPresent([UInt8].self, forKey: .address)
         self.sessionStart = try container.decodeIfPresent(Date.self, forKey: .sessionStart)
         self.sessionStartVerified = try container.decodeIfPresent(
