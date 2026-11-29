@@ -45,7 +45,7 @@ public enum SibionicsLogger {
 
     /// Record a failure.
     public static func error(_ message: String) {
-        record(message, level: .fault)
+        record(message, level: .error)
     }
 
     /// The most recent `limit` lines, oldest first, each prefixed with its
