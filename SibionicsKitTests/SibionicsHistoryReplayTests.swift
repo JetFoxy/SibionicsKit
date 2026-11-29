@@ -934,6 +934,111 @@ final class SibionicsHistoryReplayTests: XCTestCase {
         ), "a persisted cursor must not be fast-forwarded")
     }
 
+    /// A launch replay can be replaying a journal an earlier pairing left
+    /// behind: its first page is days old and starts anywhere in the ring. The
+    /// fresh-pairing jump must still fire once, at the estimated current index,
+    /// and suppress every stale page. A cursor keeps the legitimate replay
+    /// untouched.
+    func testReplayPathFastForwardsFreshPairing() throws {
+        let clock = Clock()
+        let identity = identity()
+        let oldStart = clock.date.addingTimeInterval(-2 * 24 * 60 * 60)
+        let directory = newJournalDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // The deleted pairing's journal survives the re-pairing: init sees a
+        // journal with no cursor and starts a launch replay.
+        let state = SibionicsState(
+            identity: identity,
+            protocolMode: .v120,
+            sensitivity: 1.44
+        )
+        let journal = SibionicsSampleJournal(
+            url: directory.appendingPathComponent(state.journalFile)
+        )
+        journal.append(contentsOf: (1 ... 5).map { index in
+            SibionicsSourceSample(
+                index: index,
+                timestamp: oldStart.addingTimeInterval(Double(index - 1) * 60),
+                rawMmol: 5.6,
+                temperatureC: 24.8,
+                impedance: 1200,
+                variant: .eu
+            )
+        })
+
+        let (manager, transport) = makeManager(
+            state: state,
+            clock: clock,
+            journalDirectory: directory
+        )
+        XCTAssertTrue(manager.isReplayingHistory)
+        driveToStreaming(transport)
+
+        // The sensor answers the replay at 17, not at its first minute.
+        emitPage(transport, baseIndex: 17, count: 1, sessionStart: oldStart)
+        let target = SibionicsSessionPolicy.estimatedCurrentIndex(
+            newestIndex: 17,
+            newestEventTime: oldStart.addingTimeInterval(16 * 60),
+            now: clock.date
+        )
+        let jump = Data(SibionicsHandshake.dataRequest(lastIndex: target))
+        XCTAssertEqual(transport.historyRequests.filter { $0 == jump }.count, 1)
+        XCTAssertFalse(manager.isReplayingHistory)
+        XCTAssertEqual(fetch(manager).count, 0, "a two-day-old page must not be published")
+        XCTAssertEqual(manager.journalSampleCount, 6, "the stale page is still journaled")
+
+        // The answer to the jump is a current page: publication resumes.
+        emitPages(transport, from: target, through: target + 4, sessionStart: oldStart)
+        XCTAssertGreaterThan(fetch(manager).count, 0)
+        XCTAssertEqual(transport.historyRequests.filter { $0 == jump }.count, 1)
+
+        // A cursor is the legitimate gap/upgrade replay: an old page is neither
+        // jumped over nor suppressed.
+        let cursorState = SibionicsState(
+            identity: identity,
+            protocolMode: .v120,
+            sensitivity: 1.44,
+            lastIndex: 17
+        )
+        let cursorDirectory = newJournalDirectory()
+        try FileManager.default.createDirectory(
+            at: cursorDirectory,
+            withIntermediateDirectories: true
+        )
+        let cursorJournal = SibionicsSampleJournal(
+            url: cursorDirectory.appendingPathComponent(cursorState.journalFile)
+        )
+        cursorJournal.append(contentsOf: (1 ... 16).map { index in
+            SibionicsSourceSample(
+                index: index,
+                timestamp: oldStart.addingTimeInterval(Double(index - 1) * 60),
+                rawMmol: 5.6,
+                temperatureC: 24.8,
+                impedance: 1200,
+                variant: .eu
+            )
+        })
+        let (cursorManager, cursorTransport) = makeManager(
+            state: cursorState,
+            clock: clock,
+            journalDirectory: cursorDirectory
+        )
+        XCTAssertFalse(cursorManager.isReplayingHistory)
+        driveToStreaming(cursorTransport)
+        emitPages(cursorTransport, from: 17, through: 21, sessionStart: oldStart)
+        XCTAssertGreaterThan(fetch(cursorManager).count, 0)
+
+        let cursorTarget = SibionicsSessionPolicy.estimatedCurrentIndex(
+            newestIndex: 21,
+            newestEventTime: oldStart.addingTimeInterval(20 * 60),
+            now: clock.date
+        )
+        XCTAssertFalse(cursorTransport.historyRequests.contains(
+            Data(SibionicsHandshake.dataRequest(lastIndex: cursorTarget))
+        ), "a persisted cursor must not be fast-forwarded")
+    }
+
     func testCentralOffDuringReplayKeepsRestoringStatus() {
         let clock = Clock()
         let start = clock.date.addingTimeInterval(-3 * 60 * 60)

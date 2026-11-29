@@ -121,6 +121,7 @@ public final class SibionicsCGMManager: CGMManager {
     private var state: SibionicsState
     private var pipeline: SibionicsStockPipeline
     private let journal: SibionicsSampleJournal
+    private let journalURL: URL
     let session: SibionicsConnectionSession
     private let transport: SibionicsTransporting
     private let now: () -> Date
@@ -179,6 +180,9 @@ public final class SibionicsCGMManager: CGMManager {
     /// its first minute. That is a legitimate wear only when it is recent; a
     /// days-old page may be skipped once, to the index that corresponds to now.
     private var mayFastForwardFreshPairing = false
+    /// The one jump a fresh pairing is allowed has been sent. A later page,
+    /// including one the launch replay asked for, must not request it again.
+    private var hasFastForwardedBackfill = false
     /// The fast-forward was sent and the sensor is still flushing the wear's
     /// beginning. Those pages are journaled but never published.
     private var suppressingBackfillPages = false
@@ -283,9 +287,9 @@ public final class SibionicsCGMManager: CGMManager {
         ))
         self.state = restoredState
         self.pipeline = pipeline
-        self.journal = SibionicsSampleJournal(
-            url: directory.appendingPathComponent(restoredState.journalFile)
-        )
+        let journalURL = directory.appendingPathComponent(restoredState.journalFile)
+        self.journalURL = journalURL
+        self.journal = SibionicsSampleJournal(url: journalURL)
         self.session = SibionicsConnectionSession(
             identity: restoredState.identity,
             protocolMode: restoredState.protocolMode,
@@ -686,7 +690,25 @@ public final class SibionicsCGMManager: CGMManager {
         maintenanceWorkItem?.cancel()
         maintenanceWorkItem = nil
         transport.stop()
+        removeJournalFile()
         await cgmManagerDelegate?.cgmManagerWantsDeletion(self)
+    }
+
+    /// Remove this sensor's journal so a later pairing of the same sensor does
+    /// not see the previous wear's file and replay it. Only the file this
+    /// manager owns is touched; a failure is logged, never thrown.
+    private func removeJournalFile() {
+        do {
+            try FileManager.default.removeItem(at: journalURL)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain
+            && error.code == NSFileNoSuchFileError {
+            // Already gone: nothing to remove.
+        } catch {
+            SibionicsLogger.error(
+                "journal file could not be removed for "
+                    + "\(SibionicsLogger.identifier(state.identity.serial))"
+            )
+        }
     }
 
     // MARK: - Pluggable and alerts
@@ -883,6 +905,10 @@ public final class SibionicsCGMManager: CGMManager {
     /// recent window. A pairing with a cursor is the gap/upgrade replay path and
     /// is left untouched.
     ///
+    /// A launch replay inherits the same rule: when the journal belongs to an
+    /// earlier pairing, its first page may start anywhere in the ring and gets
+    /// the one jump as well.
+    ///
     /// Returns true when a published reading changed the visible status.
     @discardableResult
     private func ingest(_ data: Data, history: Bool) -> Bool {
@@ -929,26 +955,11 @@ public final class SibionicsCGMManager: CGMManager {
         // A fresh pairing asked from index 0, so the sensor answered with the
         // beginning of its wear. Those minutes are days old: request the index
         // that corresponds to now once, and consume nothing from the backfill.
-        // A page that starts mid-series keeps the replay path below: the
-        // vendor pipeline cannot begin there either.
-        let startsAtWearBeginning = (ordered.first?.index ?? Int.max) <= 1
-        if mayFastForwardFreshPairing {
-            mayFastForwardFreshPairing = false
-            if startsAtWearBeginning,
-               let newest = ordered.last,
-               SibionicsSessionPolicy.isStaleBackfill(eventTime: newest.eventTime, now: now) {
-                let target = SibionicsSessionPolicy.estimatedCurrentIndex(
-                    newestIndex: newest.index,
-                    newestEventTime: newest.eventTime,
-                    now: now
-                )
-                if target > newest.index {
-                    requestHistory(from: target)
-                    pipelineFrontier = target - 1
-                    suppressingBackfillPages = true
-                    SibionicsLogger.info("fast-forwarded history to index \(target)")
-                }
-            }
+        // A page that starts mid-series is handled by the replay below, which
+        // applies the same jump.
+        if historyReplay == nil, fastForwardFreshPairingIfNeeded(ordered, now: now) {
+            // The jump armed the suppression; the branch below journals this
+            // page and every queued page that is still stale.
         }
 
         // Pages the sensor had already queued still describe the abandoned
@@ -980,6 +991,41 @@ public final class SibionicsCGMManager: CGMManager {
         return statusChanged
     }
 
+    /// Jump a fresh pairing from the wear's old beginning to the index that
+    /// corresponds to now.
+    ///
+    /// The first page may start anywhere in the sensor's ring: a journal left
+    /// by an earlier pairing makes the launch replay ask from an old index, so
+    /// the page's start is not a condition. Only the page's staleness is. The
+    /// jump is sent once per run; the abandoned backfill stays in the journal
+    /// but is suppressed from publication until a page inside the window.
+    ///
+    /// - Returns: true when the request was sent.
+    private func fastForwardFreshPairingIfNeeded(
+        _ ordered: [SibionicsReading],
+        now: Date
+    ) -> Bool {
+        guard mayFastForwardFreshPairing,
+              !hasFastForwardedBackfill,
+              let newest = ordered.last,
+              SibionicsSessionPolicy.isStaleBackfill(eventTime: newest.eventTime, now: now)
+        else { return false }
+
+        let target = SibionicsSessionPolicy.estimatedCurrentIndex(
+            newestIndex: newest.index,
+            newestEventTime: newest.eventTime,
+            now: now
+        )
+        guard target > newest.index else { return false }
+
+        hasFastForwardedBackfill = true
+        requestHistory(from: target)
+        pipelineFrontier = target - 1
+        suppressingBackfillPages = true
+        SibionicsLogger.info("fast-forwarded history to index \(target)")
+        return true
+    }
+
     /// Journal a replay page, feed the pipeline and ask for the next hole.
     ///
     /// The replay ends only on a page that continues a contiguous series up to
@@ -988,6 +1034,17 @@ public final class SibionicsCGMManager: CGMManager {
     /// carries straight into live publication.
     private func ingestReplayPage(_ ordered: [SibionicsReading], now: Date) -> Bool {
         guard let replay = historyReplay else { return process(ordered, now: now) }
+
+        // A launch replay on a fresh state can be answering from a journal the
+        // previous pairing left behind: its first page is then days old and may
+        // start anywhere in the ring. Jump to now instead of draining it; the
+        // stale page and the sensor's queued ones are journaled, not published.
+        // A state with a cursor or a start never reaches this branch, so the
+        // legitimate gap/upgrade replay is untouched.
+        if fastForwardFreshPairingIfNeeded(ordered, now: now) {
+            journalPage(ordered)
+            return clearActiveReplay(reason: "fresh pairing fast-forward")
+        }
 
         if replay.isContiguous, let next = replay.nextExpectedIndex {
             let continuation = ordered.filter { $0.index >= next }

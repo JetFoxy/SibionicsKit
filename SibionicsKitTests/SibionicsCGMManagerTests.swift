@@ -827,6 +827,54 @@ final class SibionicsCGMManagerTests: XCTestCase {
         XCTAssertEqual(manager.session.status, .wrongVariant)
     }
 
+    // MARK: - Deletion
+
+    func testDeleteRemovesTheSensorJournal() async throws {
+        let clock = Clock()
+        let state = SibionicsState(
+            identity: identity(),
+            protocolMode: .v120,
+            sensitivity: 1.44
+        )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sibionics-delete-\(UUID().uuidString)", isDirectory: true)
+        journalDirectories.append(directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let journalURL = directory.appendingPathComponent(state.journalFile)
+        let otherURL = directory.appendingPathComponent("journal-other.bin")
+        let journal = SibionicsSampleJournal(url: journalURL)
+        journal.append(contentsOf: (1 ... 3).map { index in
+            SibionicsSourceSample(
+                index: index,
+                timestamp: clock.date.addingTimeInterval(Double(index - 1) * 60),
+                rawMmol: 5.6,
+                temperatureC: 24.8,
+                impedance: 1200,
+                variant: .eu
+            )
+        })
+        try Data([0x01]).write(to: otherURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: journalURL.path))
+
+        let (manager, transport) = makeManager(
+            state: state,
+            clock: clock,
+            journalDirectory: directory
+        )
+        await manager.delete()
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: journalURL.path),
+            "the deleted sensor's journal must not replay on a later pairing"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: otherURL.path),
+            "another sensor's journal must be left alone"
+        )
+        XCTAssertGreaterThanOrEqual(transport.stopCount, 1)
+    }
+
     // MARK: - Retention and validation
 
     private final class WeakManagerReference {
