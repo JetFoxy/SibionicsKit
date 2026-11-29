@@ -75,6 +75,11 @@
 "settings.diagnostics.explainer" = "The last 200 log lines. Sensor serials and Bluetooth addresses are replaced by hashed identifiers.";
 "settings.diagnostics.share" = "Share diagnostics";
 
+/* Settings: delete CGM */
+"settings.delete.action" = "Delete CGM";
+"settings.delete.title" = "Delete this sensor?";
+"settings.delete.explanation" = "This removes the sensor from the app and stops its Bluetooth connection. The sensor itself is not reset and keeps running until its wear ends.";
+
 /* Onboarding: shared actions */
 "onboarding.cancel" = "Cancel";
 "onboarding.done" = "Done";

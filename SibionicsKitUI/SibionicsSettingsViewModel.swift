@@ -148,6 +148,12 @@ public final class SibionicsSettingsViewModel: ObservableObject {
     @Published public private(set) var discoveredSensors: [SibionicsDiscoveredSensor] = []
     /// Set while the discovery radio is on.
     @Published public private(set) var isSearching = false
+    /// Set while the manager's delete is running. The row is disabled so a
+    /// second tap cannot race the first.
+    @Published public private(set) var isDeleting = false
+    /// Set once the manager's delete returned. The host owns the removal; this
+    /// only stops this screen from offering the action again.
+    @Published public private(set) var didDelete = false
     /// What the BLE-only path could not learn from the label. Shown on review so
     /// a fallback sensitivity is never silent.
     @Published public private(set) var pairingWarnings: [String] = []
@@ -647,6 +653,18 @@ public extension SibionicsSettingsViewModel {
     /// Diagnostics export keeps the last 200 lines (R69).
     static let diagnosticsLineLimit = 200
 
+    /// The always-available destructive action at the bottom of the screen.
+    /// The host app offers no delete button of its own for a plugin CGM, so
+    /// this screen is where the user removes the sensor.
+    struct DeleteAction: Equatable {
+        public let buttonTitle: String
+        public let confirmationTitle: String
+        /// Plain copy for the confirmation and the section footer: it removes
+        /// the sensor from the app and stops Bluetooth, and it does not reset
+        /// the sensor.
+        public let explanation: String
+    }
+
     // MARK: Sensor
 
     var sensorRows: [SettingsRow] {
@@ -880,6 +898,50 @@ public extension SibionicsSettingsViewModel {
         guard let manager, manager.postponeResetReminder() else { return false }
         refresh()
         return true
+    }
+
+    // MARK: Deletion
+
+    /// Remove the sensor from the app. The host owns the manager's lifecycle;
+    /// this only asks the manager to tear down and notify, and clears the
+    /// discovery state this screen holds. The journal is untouched: the
+    /// manager's own deletion path owns it.
+    var deleteAction: DeleteAction? {
+        guard manager != nil, !didDelete else { return nil }
+        return DeleteAction(
+            buttonTitle: SibionicsUILocalized.string(
+                "settings.delete.action",
+                fallback: "Delete CGM"
+            ),
+            confirmationTitle: SibionicsUILocalized.string(
+                "settings.delete.title",
+                fallback: "Delete this sensor?"
+            ),
+            explanation: SibionicsUILocalized.string(
+                "settings.delete.explanation",
+                fallback: "This removes the sensor from the app and stops its Bluetooth connection. The sensor itself is not reset and keeps running until its wear ends."
+            )
+        )
+    }
+
+    /// Whether the delete row is enabled. A second tap while the first delete
+    /// runs is ignored.
+    var canDelete: Bool { deleteAction != nil && !isDeleting }
+
+    /// Stop discovery, drop the pairing state this screen holds, then let the
+    /// manager delete exactly once.
+    func performDelete() async {
+        guard let manager, deleteAction != nil else { return }
+        isDeleting = true
+        stopSearch()
+        discoveredSensors = []
+        pairingWarnings = []
+        errorMessage = nil
+        needsUpgradeNotice = false
+        activity = nil
+        await manager.delete()
+        isDeleting = false
+        didDelete = true
     }
 
     // MARK: Diagnostics

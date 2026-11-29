@@ -12,6 +12,7 @@ struct SibionicsSettingsView: View {
     let didFinish: () -> Void
 
     @State private var showsResetConfirmation = false
+    @State private var showsDeleteConfirmation = false
 
     var body: some View {
         List {
@@ -20,6 +21,7 @@ struct SibionicsSettingsView: View {
             historySection
             resetSection
             diagnosticsSection
+            deleteSection
             Section {
                 disclaimer
             }
@@ -68,10 +70,31 @@ struct SibionicsSettingsView: View {
         } message: {
             Text(resetExplanation)
         }
+        .confirmationDialog(
+            deleteTitle,
+            isPresented: $showsDeleteConfirmation,
+            titleVisibility: .visible
+        ) {
+            if viewModel.canDelete {
+                Button(
+                    deleteButtonTitle,
+                    role: .destructive
+                ) {
+                    Task { await viewModel.performDelete() }
+                }
+            }
+            Button(
+                SibionicsUILocalized.string("onboarding.cancel", fallback: "Cancel"),
+                role: .cancel
+            ) {}
+        } message: {
+            Text(deleteExplanation)
+        }
         .task {
             // Replay progress is not a status change; keep the history rows
-            // fresh while the screen is visible.
-            while !Task.isCancelled {
+            // fresh while the screen is visible. A deleted sensor has nothing
+            // left to refresh.
+            while !Task.isCancelled && !viewModel.didDelete {
                 viewModel.refresh()
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
@@ -227,6 +250,22 @@ struct SibionicsSettingsView: View {
 
     // MARK: - Pieces
 
+    @ViewBuilder
+    private var deleteSection: some View {
+        if viewModel.deleteAction != nil {
+            Section {
+                Button(role: .destructive) {
+                    showsDeleteConfirmation = true
+                } label: {
+                    Label(deleteButtonTitle, systemImage: "trash")
+                }
+                .disabled(!viewModel.canDelete)
+            } footer: {
+                Text(deleteExplanation)
+            }
+        }
+    }
+
     private func valueRow(_ row: SibionicsSettingsViewModel.SettingsRow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
@@ -267,6 +306,24 @@ struct SibionicsSettingsView: View {
             ?? SibionicsUILocalized.string(
                 "settings.reset.explanation",
                 fallback: "This is the same maintenance reset the vendor app performs: it restarts the sensor's wear cycle, and wearing the sensor past its official lifetime is unofficial and not supported by the manufacturer."
+            )
+    }
+
+    private var deleteButtonTitle: String {
+        viewModel.deleteAction?.buttonTitle
+            ?? SibionicsUILocalized.string("settings.delete.action", fallback: "Delete CGM")
+    }
+
+    private var deleteTitle: String {
+        viewModel.deleteAction?.confirmationTitle
+            ?? SibionicsUILocalized.string("settings.delete.title", fallback: "Delete this sensor?")
+    }
+
+    private var deleteExplanation: String {
+        viewModel.deleteAction?.explanation
+            ?? SibionicsUILocalized.string(
+                "settings.delete.explanation",
+                fallback: "This removes the sensor from the app and stops its Bluetooth connection. The sensor itself is not reset and keeps running until its wear ends."
             )
     }
 

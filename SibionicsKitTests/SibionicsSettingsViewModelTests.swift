@@ -25,9 +25,10 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
 
     private final class FakeTransport: SibionicsTransporting {
         var onEvent: (SibionicsTransportEvent) -> Void = { _ in }
+        var stopCount = 0
         func send(_: SibionicsSessionAction) {}
         func connect(after _: TimeInterval) {}
-        func stop() {}
+        func stop() { stopCount += 1 }
     }
 
     private var journalDirectories: [URL] = []
@@ -61,7 +62,8 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
         sessionStartVerified: Bool = false,
         lastResetAt: Date? = nil,
         lastResetResult: String? = nil,
-        lastReading: (mgdl: Float, at: Date)? = nil
+        lastReading: (mgdl: Float, at: Date)? = nil,
+        transport: FakeTransport? = nil
     ) -> SibionicsCGMManager {
         var state = SibionicsState(
             identity: identity(variant: variant),
@@ -83,7 +85,7 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
         journalDirectories.append(directory)
         return SibionicsCGMManager(
             state: state,
-            transport: FakeTransport(),
+            transport: transport ?? FakeTransport(),
             journalDirectory: directory,
             now: { [clock] in clock.date }
         )
@@ -315,6 +317,52 @@ final class SibionicsSettingsViewModelTests: XCTestCase {
         eu.setAutomaticResetEnabled(true)
         XCTAssertFalse(eu.isAutomaticResetEnabled)
         XCTAssertEqual(eu.manager?.currentState.autoResetDays, SibionicsResetPolicy.disabledDays)
+    }
+
+    // MARK: - Delete CGM
+
+    /// The host app has no delete button for a plugin CGM, so the settings
+    /// screen always offers one for a paired manager. The copy must say what
+    /// actually happens: the app drops the sensor and stops Bluetooth, and the
+    /// sensor itself is not reset.
+    func testDeleteActionExistsForPairedManagerAndNeedsConfirmation() throws {
+        let viewModel = makeViewModel(makeManager())
+
+        let action = try XCTUnwrap(viewModel.deleteAction)
+        XCTAssertEqual(action.buttonTitle, "Delete CGM")
+        XCTAssertEqual(action.confirmationTitle, "Delete this sensor?")
+        let explanation = action.explanation.lowercased()
+        XCTAssertTrue(explanation.contains("bluetooth"))
+        XCTAssertTrue(explanation.contains("not reset"))
+        XCTAssertTrue(viewModel.canDelete)
+        XCTAssertFalse(viewModel.isDeleting)
+        XCTAssertFalse(viewModel.didDelete)
+
+        // No sensor, no removal row.
+        XCTAssertNil(makeViewModel(nil).deleteAction)
+        XCTAssertFalse(makeViewModel(nil).canDelete)
+    }
+
+    /// Deleting goes through the manager's own path exactly once: the fake
+    /// transport records the stop, and no real BLE is involved. A second call
+    /// after the first completed is ignored.
+    func testDeleteCallsManagerDeleteExactlyOnce() async throws {
+        let transport = FakeTransport()
+        let viewModel = makeViewModel(makeManager(transport: transport))
+
+        XCTAssertEqual(transport.stopCount, 0)
+
+        await viewModel.performDelete()
+
+        XCTAssertEqual(transport.stopCount, 1)
+        XCTAssertFalse(viewModel.isDeleting)
+        XCTAssertTrue(viewModel.didDelete)
+        XCTAssertNil(viewModel.deleteAction, "the row disappears once the sensor is deleted")
+        XCTAssertFalse(viewModel.isSearching)
+        XCTAssertTrue(viewModel.discoveredSensors.isEmpty)
+
+        await viewModel.performDelete()
+        XCTAssertEqual(transport.stopCount, 1, "delete is not repeated")
     }
 
     // MARK: - Identity hygiene and the UI bundle
